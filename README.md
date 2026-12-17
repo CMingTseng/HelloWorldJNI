@@ -37,7 +37,9 @@ HelloWorldJNI
 
 ## 在自己的專案使用（JitPack）
 
-先打一個 tag（例如 `v1.0.0`）推上 GitHub，JitPack 會自動建置並分發。
+先打一個 tag（例如 `0.0.A`）推上 GitHub，JitPack 會自動建置並分發。
+目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`……（不用數字版號）；
+tag 名稱即 JitPack 版號。全部驗通後再改正式版號。
 使用端在 `settings.gradle.kts` 加入 JitPack repo，並把 plugin id 對應到
 JitPack 座標：
 
@@ -63,7 +65,7 @@ pluginManagement {
 // build.gradle.kts
 plugins {
     application
-    id("org.kmp.jni") version "v1.0.0"
+    id("org.kmp.jni") version "0.0.A"
 }
 
 jni {
@@ -87,7 +89,7 @@ jni {
 buildscript {
     repositories { maven { url = uri("https://jitpack.io") } }
     dependencies {
-        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:v1.0.0")
+        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.A")
     }
 }
 apply(plugin = "org.kmp.jni")
@@ -145,7 +147,7 @@ toolchain `.cmake` 檔已打包在 plugin jar 內，執行期自動抽到
 
 ## 發布（維護者）
 
-1. 推上 GitHub 後打 tag，例如 `git tag v1.0.0 && git push origin v1.0.0`。
+1. 推上 GitHub 後打 tag，例如 `git tag 0.0.A && git push origin 0.0.A`。
 2. JitPack 依 `jitpack.yml` 用 JDK 17 跑
    `./gradlew -p jni-gradle-plugin publishToMavenLocal`，
    之後消費者即可用上面的座標引用該 tag。
