@@ -1,5 +1,6 @@
 package org.kmp.jni.gradle
 
+import org.gradle.api.Action
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
@@ -11,6 +12,7 @@ import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
+import org.gradle.process.ExecSpec
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -120,16 +122,20 @@ abstract class BuildNativeLibTask @Inject constructor(
         configureArgs += listOf("-G", plan.generator)
 
         logger.lifecycle("[buildNativeLib] Configure: ${configureArgs.joinToString(" ")}")
-        execOperations.exec { spec ->
-            spec.commandLine(configureArgs)
-            spec.workingDir = sourceDir
-        }
+        execOperations.exec(object : Action<ExecSpec> {
+            override fun execute(spec: ExecSpec) {
+                spec.commandLine(configureArgs)
+                spec.setWorkingDir(sourceDir)
+            }
+        })
 
         logger.lifecycle("[buildNativeLib] Building in ${buildDir.absolutePath}")
-        execOperations.exec { spec ->
-            spec.commandLine(cmake, "--build", buildDir.absolutePath, "--config", buildType.get())
-            spec.workingDir = buildDir
-        }
+        execOperations.exec(object : Action<ExecSpec> {
+            override fun execute(spec: ExecSpec) {
+                spec.commandLine(cmake, "--build", buildDir.absolutePath, "--config", buildType.get())
+                spec.setWorkingDir(buildDir)
+            }
+        })
 
         renameLibDlls(buildDir)
         copyLibraries(buildDir)

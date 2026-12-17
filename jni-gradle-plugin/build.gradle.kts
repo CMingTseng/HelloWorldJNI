@@ -11,7 +11,7 @@ plugins {
 // com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:<tag>;
 // these values only matter for local publishing.
 group = "org.kmp.jni"
-version = "0.0.F"
+version = "0.0.G"
 
 gradlePlugin {
     plugins {

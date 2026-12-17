@@ -1,6 +1,8 @@
 package org.kmp.jni.gradle
 
+import org.gradle.api.Action
 import org.gradle.process.ExecOperations
+import org.gradle.process.ExecSpec
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -112,12 +114,17 @@ internal object ToolchainSupport {
      */
     fun commandWorks(execOperations: ExecOperations, command: String, vararg args: String): Boolean {
         return try {
-            val result = execOperations.exec { spec ->
-                spec.commandLine(listOf(command) + args)
-                spec.setIgnoreExitValue(true)
-                spec.setStandardOutput(ByteArrayOutputStream())
-                spec.setErrorOutput(ByteArrayOutputStream())
-            }
+            // Explicit Action object: with the kotlin-dsl
+            // sam-with-receiver compiler plugin, an Action lambda is a
+            // receiver lambda (no `it`, no explicit parameter).
+            val result = execOperations.exec(object : Action<ExecSpec> {
+                override fun execute(spec: ExecSpec) {
+                    spec.commandLine(listOf(command) + args)
+                    spec.setIgnoreExitValue(true)
+                    spec.setStandardOutput(ByteArrayOutputStream())
+                    spec.setErrorOutput(ByteArrayOutputStream())
+                }
+            })
             result.exitValue == 0
         } catch (e: Exception) {
             false

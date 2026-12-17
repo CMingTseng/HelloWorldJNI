@@ -1,9 +1,12 @@
 package org.kmp.jni.gradle
 
+import org.gradle.api.Action
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ArchiveOperations
+import org.gradle.api.file.CopySpec
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileCopyDetails
 import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.file.RelativePath
 import org.gradle.api.provider.MapProperty
@@ -102,27 +105,33 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
             "zip" -> archiveOperations.zipTree(archiveFile)
             else -> archiveOperations.tarTree(archiveOperations.gzip(archiveFile))
         }
-        fileSystemOperations.copy { spec ->
-            spec.from(archiveTree)
-            spec.include("**/include/**")
-            spec.exclude("**/include/demo/**")
-            spec.setIncludeEmptyDirs(false)
-            spec.eachFile { details ->
-                val segments = details.relativePath.segments.toList()
-                val includeIndex = segments.lastIndexOf("include")
-                if (includeIndex < 0) {
-                    details.exclude()
-                } else {
-                    val rest = segments.drop(includeIndex + 1)
-                    if (rest.isEmpty()) {
-                        details.exclude()
-                    } else {
-                        details.relativePath = RelativePath(true, *rest.toTypedArray())
+        fileSystemOperations.copy(object : Action<CopySpec> {
+            override fun execute(spec: CopySpec) {
+                spec.from(archiveTree)
+                spec.include("**/include/**")
+                spec.exclude("**/include/demo/**")
+                spec.setIncludeEmptyDirs(false)
+                spec.eachFile(object : Action<FileCopyDetails> {
+                    override fun execute(details: FileCopyDetails) {
+                        val segments = details.relativePath.segments.toList()
+                        val includeIndex = segments.lastIndexOf("include")
+                        if (includeIndex < 0) {
+                            details.exclude()
+                        } else {
+                            val rest = segments.drop(includeIndex + 1)
+                            if (rest.isEmpty()) {
+                                details.exclude()
+                            } else {
+                                details.setRelativePath(
+                                    RelativePath(true, *rest.toTypedArray())
+                                )
+                            }
+                        }
                     }
-                }
+                })
+                spec.into(includeDir)
             }
-            spec.into(includeDir)
-        }
+        })
 
         val jniHeader = File(includeDir, "jni.h")
         if (!jniHeader.isFile) {
