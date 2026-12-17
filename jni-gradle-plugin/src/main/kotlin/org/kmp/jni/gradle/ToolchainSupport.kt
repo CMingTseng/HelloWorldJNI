@@ -114,7 +114,7 @@ internal object ToolchainSupport {
         return try {
             val result = execOperations.exec {
                 it.commandLine(listOf(command) + args)
-                it.isIgnoreExitValue = true
+                it.setIgnoreExitValue(true)
                 it.standardOutput = ByteArrayOutputStream()
                 it.errorOutput = ByteArrayOutputStream()
             }

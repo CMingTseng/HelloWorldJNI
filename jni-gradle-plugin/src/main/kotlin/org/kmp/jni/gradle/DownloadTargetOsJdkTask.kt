@@ -106,7 +106,7 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
             spec.from(archiveTree)
             spec.include("**/include/**")
             spec.exclude("**/include/demo/**")
-            spec.includeEmptyDirs = false
+            spec.setIncludeEmptyDirs(false)
             spec.eachFile { details ->
                 val segments = details.relativePath.segments.toList()
                 val includeIndex = segments.lastIndexOf("include")
