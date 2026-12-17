@@ -112,11 +112,11 @@ internal object ToolchainSupport {
      */
     fun commandWorks(execOperations: ExecOperations, command: String, vararg args: String): Boolean {
         return try {
-            val result = execOperations.exec {
-                it.commandLine(listOf(command) + args)
-                it.setIgnoreExitValue(true)
-                it.setStandardOutput(ByteArrayOutputStream())
-                it.setErrorOutput(ByteArrayOutputStream())
+            val result = execOperations.exec { spec ->
+                spec.commandLine(listOf(command) + args)
+                spec.setIgnoreExitValue(true)
+                spec.setStandardOutput(ByteArrayOutputStream())
+                spec.setErrorOutput(ByteArrayOutputStream())
             }
             result.exitValue == 0
         } catch (e: Exception) {
