@@ -1,0 +1,8 @@
+# JitPack build definition.
+# JitPack checks out a tag/commit, runs the install command, and serves
+# the published artifact as:
+#   com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:<tag>
+jdk:
+  - openjdk17
+install:
+  - ./gradlew -p jni-gradle-plugin publishToMavenLocal -x test --console=plain

@@ -1,0 +1,66 @@
+package org.kmp.jni.gradle
+
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.MapProperty
+import org.gradle.api.provider.Property
+
+/**
+ * Configuration for the `org.kmp.jni` plugin.
+ *
+ * Every property corresponds to a top-level variable of the original
+ * inline `app/build.gradle.kts` logic:
+ *
+ * ```
+ * jni {
+ *     cmakeFolder.set(layout.projectDirectory.dir("src/main/jni")) // settingCmakeFolder
+ *     buildType.set("Release")                                     // cmakeBuildType
+ *     outputFolder.set(layout.projectDirectory.dir("native"))      // jniOutputFolder
+ *     targetOs.set("linux")                                        // targetOsForJni
+ *     jdkVersion.set("17")                                         // targetJdkVersion
+ *     jdkUrls.put("linux", "https://...")                          // settingJDKUrls
+ *     forceZig.set(true)                                           // isForceUseZig
+ * }
+ * ```
+ */
+abstract class JniExtension {
+
+    /** Directory containing the JNI `CMakeLists.txt`. Default: `src/main/jni`. */
+    abstract val cmakeFolder: DirectoryProperty
+
+    /** CMake build type passed as `CMAKE_BUILD_TYPE`. Default: `Release`. */
+    abstract val buildType: Property<String>
+
+    /**
+     * Directory the built `.dll` / `.so` / `.dylib` files are copied to
+     * (flattened). Default: `<project>/native`.
+     */
+    abstract val outputFolder: DirectoryProperty
+
+    /**
+     * Target OS for the native library: `windows`, `linux` or `macos`.
+     * Default: auto-detected from the host OS (the original script
+     * hard-coded `"linux"` with host detection commented out).
+     */
+    abstract val targetOs: Property<String>
+
+    /**
+     * JDK version whose headers (`jni.h` / `jni_md.h`) are downloaded for
+     * the target OS. Default: `17`.
+     */
+    abstract val jdkVersion: Property<String>
+
+    /**
+     * Optional per-OS download URL overrides for the target JDK archive,
+     * keyed by `windows` / `linux` / `macos`. When empty (the default),
+     * Temurin URLs are generated from [jdkVersion].
+     */
+    abstract val jdkUrls: MapProperty<String, String>
+
+    /**
+     * Prefer the Zig compiler (`zig cc` / `zig c++`) over MinGW / GNU /
+     * musl cross compilers when both are available. Default: `true`.
+     * (In the original script `isForceUseZig` was declared but never
+     * actually consulted; the plugin honours it.)
+     */
+    abstract val forceZig: Property<Boolean>
+}

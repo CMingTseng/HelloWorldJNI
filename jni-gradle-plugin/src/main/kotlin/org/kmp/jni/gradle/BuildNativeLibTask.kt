@@ -1,0 +1,387 @@
+package org.kmp.jni.gradle
+
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import javax.inject.Inject
+
+/**
+ * Builds the JNI native library with CMake.
+ *
+ * Port of the original inline `buildNativeLib` Exec task: finds CMake,
+ * probes Zig / MinGW / GNU / musl / Ninja at execution time, picks a
+ * generator + compiler for the host x target pair, passes the downloaded
+ * JDK include dirs to CMake as `GRADLE_MANAGED_JNI_INCLUDE_DIR` /
+ * `GRADLE_MANAGED_JNI_MD_INCLUDE_DIR`, runs configure + build, renames
+ * `lib*.dll` to `*.dll`, and copies the resulting `.dll` / `.so` /
+ * `.dylib` flattened into the output folder.
+ *
+ * Differences from the original script (deliberate fixes):
+ * - compiler probing happens at execution time, not configuration time;
+ * - empty host x target branches (Linux host cross-compiles,
+ *   Windows/macOS -> macOS) are filled in with the Zig route instead of
+ *   silently producing a wrong/no-op configure;
+ * - `forceZig` is actually honoured when choosing between Zig and
+ *   MinGW/GNU/musl;
+ * - toolchain `.cmake` files bundled in the plugin jar are used when the
+ *   consumer's JNI folder has no `toolchains/` directory of its own.
+ */
+abstract class BuildNativeLibTask @Inject constructor(
+    private val execOperations: ExecOperations,
+) : DefaultTask() {
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val cmakeFolder: DirectoryProperty
+
+    @get:Input
+    abstract val buildType: Property<String>
+
+    @get:Input
+    abstract val targetOs: Property<String>
+
+    @get:Input
+    abstract val forceZig: Property<Boolean>
+
+    /** Downloaded target JDK `include/` directory (output of the download task). */
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val jdkIncludeDir: DirectoryProperty
+
+    /** CMake build directory, `build/.cxx/<targetOs>`. */
+    @get:OutputDirectory
+    abstract val cmakeBuildDir: DirectoryProperty
+
+    /** Where bundled toolchain files are extracted when the consumer has none. */
+    @get:OutputDirectory
+    abstract val toolchainExtractDir: DirectoryProperty
+
+    /** Final flattened native libraries, default `<project>/native`. */
+    @get:OutputDirectory
+    abstract val outputFolder: DirectoryProperty
+
+    private data class Plan(
+        val generator: String,
+        val cmakeArgs: List<String>,
+        val description: String,
+    )
+
+    @TaskAction
+    fun buildNativeLib() {
+        val host = ToolchainSupport.hostOs()
+        val target = ToolchainSupport.normalizeOs(targetOs.get())
+        val sourceDir = cmakeFolder.get().asFile
+        if (!sourceDir.isDirectory) {
+            throw GradleException(
+                "[buildNativeLib] JNI source directory does not exist: ${sourceDir.absolutePath} " +
+                    "(set jni.cmakeFolder to the folder containing CMakeLists.txt)"
+            )
+        }
+        if (!File(sourceDir, "CMakeLists.txt").isFile) {
+            throw GradleException(
+                "[buildNativeLib] No CMakeLists.txt in ${sourceDir.absolutePath}"
+            )
+        }
+
+        val cmake = ToolchainSupport.findCMake()?.absolutePath ?: "cmake"
+        logger.lifecycle("[buildNativeLib] Host=$host target=$target cmake=$cmake")
+
+        val includeDir = resolveJniIncludeDir()
+        val mdIncludeDir = File(includeDir, ToolchainSupport.jniMdSubDir(target))
+
+        val plan = planFor(host, target)
+        logger.lifecycle("[buildNativeLib] ${plan.description} (generator: ${plan.generator})")
+
+        val buildDir = cmakeBuildDir.get().asFile.apply { mkdirs() }
+        val configureArgs = mutableListOf(
+            cmake,
+            "-S", sourceDir.absolutePath,
+            "-B", buildDir.absolutePath,
+            "-DCMAKE_BUILD_TYPE=${buildType.get()}",
+            "-DGRADLE_MANAGED_JNI_INCLUDE_DIR=${includeDir.absolutePath.replace("\\", "/")}",
+            "-DGRADLE_MANAGED_JNI_MD_INCLUDE_DIR=${mdIncludeDir.absolutePath.replace("\\", "/")}",
+        )
+        if (target != host || host == "windows") {
+            configureArgs += "-DCMAKE_SYSTEM_NAME=${ToolchainSupport.cmakeSystemName(target)}"
+            configureArgs += "-DCMAKE_SYSTEM_PROCESSOR=x86_64"
+        }
+        configureArgs += plan.cmakeArgs
+        configureArgs += listOf("-G", plan.generator)
+
+        logger.lifecycle("[buildNativeLib] Configure: ${configureArgs.joinToString(" ")}")
+        execOperations.exec { spec ->
+            spec.commandLine(configureArgs)
+            spec.workingDir = sourceDir
+        }
+
+        logger.lifecycle("[buildNativeLib] Building in ${buildDir.absolutePath}")
+        execOperations.exec { spec ->
+            spec.commandLine(cmake, "--build", buildDir.absolutePath, "--config", buildType.get())
+            spec.workingDir = buildDir
+        }
+
+        renameLibDlls(buildDir)
+        copyLibraries(buildDir)
+    }
+
+    private fun resolveJniIncludeDir(): File {
+        val downloaded = jdkIncludeDir.get().asFile
+        if (File(downloaded, "jni.h").isFile) return downloaded
+        val localInclude = File(System.getProperty("java.home"), "include")
+        if (File(localInclude, "jni.h").isFile) {
+            logger.warn(
+                "[buildNativeLib] Downloaded JDK headers not found in ${downloaded.absolutePath}; " +
+                    "falling back to local JDK headers at ${localInclude.absolutePath}"
+            )
+            return localInclude
+        }
+        throw GradleException(
+            "[buildNativeLib] jni.h not found in ${downloaded.absolutePath} or ${localInclude.absolutePath}. " +
+                "Check the downloadTargetOsJdkArchive output / jni.jdkUrls configuration."
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Host x target planning
+    // ------------------------------------------------------------------
+
+    private fun planFor(host: String, target: String): Plan {
+        val zig = ToolchainSupport.findZig()
+        val zigWorks = zig != null &&
+            ToolchainSupport.commandWorks(execOperations, zig.absolutePath, "version")
+        val ninja = ToolchainSupport.findExecutable("ninja")
+        val ninjaWorks = ninja != null &&
+            ToolchainSupport.commandWorks(execOperations, ninja.absolutePath, "--version")
+        val zigReady = zigWorks && ninjaWorks
+        logger.lifecycle(
+            "[buildNativeLib] Tools: zig=${zig?.absolutePath ?: "not found"} (works=$zigWorks), " +
+                "ninja=${ninja?.absolutePath ?: "not found"} (works=$ninjaWorks), forceZig=${forceZig.get()}"
+        )
+
+        fun zigViaToolchain(toolchainFileName: String): Plan {
+            val toolchainFile = resolveToolchainFile(toolchainFileName)
+            return Plan(
+                generator = "Ninja",
+                cmakeArgs = listOf(
+                    "-DCMAKE_TOOLCHAIN_FILE=${toolchainFile.absolutePath.replace("\\", "/")}",
+                    "-DGRADLE_ZIG_EXECUTABLE=${zig!!.absolutePath.replace("\\", "/")}",
+                ),
+                description = "Zig via toolchain file $toolchainFileName",
+            )
+        }
+
+        fun zigDirect(): Plan {
+            val triple = ToolchainSupport.zigTargetTriple(target)
+            val zigPath = zig!!.absolutePath.replace("\\", "/")
+            return Plan(
+                generator = "Ninja",
+                cmakeArgs = listOf(
+                    "-DCMAKE_C_COMPILER=$zigPath;cc",
+                    "-DCMAKE_CXX_COMPILER=$zigPath;c++",
+                    "-DCMAKE_C_COMPILER_TARGET=$triple",
+                    "-DCMAKE_CXX_COMPILER_TARGET=$triple",
+                ),
+                description = "Zig cc/c++ -target $triple",
+            )
+        }
+
+        fun mingwNative(): Plan? {
+            val root = ToolchainSupport.findMinGwRoot()
+            val gcc = root?.let { File(File(it, "bin"), "gcc.exe") }
+                ?: ToolchainSupport.findExecutable("gcc")
+            if (gcc == null || !ToolchainSupport.commandWorks(execOperations, gcc.absolutePath, "--version")) {
+                return null
+            }
+            val gpp = File(gcc.parentFile, if (host == "windows") "g++.exe" else "g++")
+            return Plan(
+                generator = "MinGW Makefiles",
+                cmakeArgs = listOf(
+                    "-DCMAKE_C_COMPILER=${gcc.absolutePath.replace("\\", "/")}",
+                    "-DCMAKE_CXX_COMPILER=${gpp.absolutePath.replace("\\", "/")}",
+                ),
+                description = "MinGW (${gcc.absolutePath})",
+            )
+        }
+
+        fun mingwCross(): Plan? {
+            val gcc = ToolchainSupport.findExecutable("x86_64-w64-mingw32-gcc") ?: return null
+            if (!ToolchainSupport.commandWorks(execOperations, gcc.absolutePath, "--version")) return null
+            val gpp = File(gcc.parentFile, "x86_64-w64-mingw32-g++")
+            return Plan(
+                generator = if (host == "windows") "MinGW Makefiles" else "Unix Makefiles",
+                cmakeArgs = listOf(
+                    "-DCMAKE_C_COMPILER=${gcc.absolutePath.replace("\\", "/")}",
+                    "-DCMAKE_CXX_COMPILER=${gpp.absolutePath.replace("\\", "/")}",
+                ),
+                description = "MinGW-w64 cross compiler (${gcc.absolutePath})",
+            )
+        }
+
+        fun gnuOrMuslCross(): Plan? {
+            for (prefix in listOf("x86_64-unknown-linux-gnu", "x86_64-linux-musl")) {
+                val gcc = ToolchainSupport.findExecutable("$prefix-gcc") ?: continue
+                if (!ToolchainSupport.commandWorks(execOperations, gcc.absolutePath, "--version")) continue
+                val gpp = File(gcc.parentFile, "$prefix-g++")
+                return Plan(
+                    generator = "Unix Makefiles",
+                    cmakeArgs = listOf(
+                        "-DCMAKE_C_COMPILER=${gcc.absolutePath.replace("\\", "/")}",
+                        "-DCMAKE_CXX_COMPILER=${gpp.absolutePath.replace("\\", "/")}",
+                    ),
+                    description = "GNU/musl cross compiler ($prefix)",
+                )
+            }
+            return null
+        }
+
+        fun noCompiler(): Nothing = throw GradleException(
+            "[buildNativeLib] No suitable native compiler found for host=$host -> target=$target. " +
+                "Install Zig + Ninja (https://ziglang.org/download/, set ZIG_HOME or add zig to PATH) " +
+                "or a MinGW-w64 / GNU / musl cross toolchain, then re-run. " +
+                "zig found=${zig?.absolutePath}, ninja found=${ninja?.absolutePath}."
+        )
+
+        return when (host) {
+            "windows" -> when (target) {
+                "windows" -> {
+                    val mingw = if (forceZig.get()) null else mingwNative()
+                    when {
+                        mingw != null -> mingw
+                        zigReady -> zigViaToolchain("toolchain-windows-x86_64-zig.cmake")
+                        else -> mingwNative() ?: noCompiler()
+                    }
+                }
+                "linux" -> if (zigReady) {
+                    zigViaToolchain("toolchain-linux-x86_64-by-zig.cmake")
+                } else {
+                    noCompiler()
+                }
+                // Original script left this branch empty; Zig fills it.
+                "macos" -> if (zigReady) zigDirect() else noCompiler()
+                else -> noCompiler()
+            }
+
+            "macos" -> when (target) {
+                "macos" -> Plan(
+                    generator = "Unix Makefiles",
+                    cmakeArgs = listOf(
+                        "-DCMAKE_C_COMPILER=clang",
+                        "-DCMAKE_CXX_COMPILER=clang++",
+                    ),
+                    description = "Apple clang (native macOS)",
+                )
+                "windows" -> when {
+                    zigReady && forceZig.get() -> zigDirect()
+                    else -> mingwCross() ?: if (zigReady) zigDirect() else noCompiler()
+                }
+                "linux" -> when {
+                    zigReady && forceZig.get() -> zigDirect()
+                    else -> gnuOrMuslCross() ?: if (zigReady) zigDirect() else noCompiler()
+                }
+                else -> noCompiler()
+            }
+
+            "linux" -> when (target) {
+                "linux" -> if (zigReady && forceZig.get()) {
+                    zigDirect()
+                } else {
+                    // Original Linux-host branch set only the generator and
+                    // let CMake pick the default compiler (gcc).
+                    Plan(
+                        generator = "Unix Makefiles",
+                        cmakeArgs = emptyList(),
+                        description = "Default system compiler (gcc/clang)",
+                    )
+                }
+                // Original Linux-host cross branches were empty TODOs.
+                "windows" -> when {
+                    zigReady && forceZig.get() -> zigDirect()
+                    else -> mingwCross() ?: if (zigReady) zigDirect() else noCompiler()
+                }
+                "macos" -> if (zigReady) zigDirect() else noCompiler()
+                else -> noCompiler()
+            }
+
+            else -> throw GradleException(
+                "[buildNativeLib] Unsupported host OS '$host' (os.name=${System.getProperty("os.name")}). " +
+                    "Supported hosts: windows, linux, macos."
+            )
+        }
+    }
+
+    /**
+     * Uses the consumer's own `toolchains/<name>` when present; otherwise
+     * extracts the copy bundled in the plugin jar to the build directory,
+     * so consumers do not have to copy the toolchains folder.
+     */
+    private fun resolveToolchainFile(name: String): File {
+        val userFile = File(File(cmakeFolder.get().asFile, "toolchains"), name)
+        if (userFile.isFile) {
+            logger.lifecycle("[buildNativeLib] Using consumer toolchain file: ${userFile.absolutePath}")
+            return userFile
+        }
+        val extractDir = toolchainExtractDir.get().asFile.apply { mkdirs() }
+        val extracted = File(extractDir, name)
+        val resource = javaClass.getResourceAsStream("/toolchains/$name")
+            ?: throw GradleException(
+                "[buildNativeLib] Toolchain file '$name' not found in ${userFile.absolutePath} " +
+                    "nor bundled in the plugin jar."
+            )
+        resource.use { input ->
+            Files.copy(input, extracted.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+        logger.lifecycle("[buildNativeLib] Using bundled toolchain file: ${extracted.absolutePath}")
+        return extracted
+    }
+
+    private fun renameLibDlls(buildDir: File) {
+        buildDir.walkTopDown()
+            .filter { it.isFile && it.name.startsWith("lib") && it.name.endsWith(".dll") }
+            .forEach { file ->
+                val renamed = File(file.parentFile, file.name.removePrefix("lib"))
+                logger.lifecycle("[buildNativeLib] Renaming ${file.name} -> ${renamed.name}")
+                Files.move(
+                    file.toPath(),
+                    renamed.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+    }
+
+    private fun copyLibraries(buildDir: File) {
+        val outputDir = outputFolder.get().asFile.apply { mkdirs() }
+        val libraries = buildDir.walkTopDown()
+            .filter { file ->
+                file.isFile &&
+                    (file.name.endsWith(".dll") || file.name.endsWith(".so") || file.name.endsWith(".dylib")) &&
+                    !file.absolutePath.replace("\\", "/").contains("/CMakeFiles/")
+            }
+            .toList()
+        if (libraries.isEmpty()) {
+            throw GradleException(
+                "[buildNativeLib] CMake build finished but no .dll/.so/.dylib was found under " +
+                    buildDir.absolutePath
+            )
+        }
+        for (library in libraries) {
+            val destination = File(outputDir, library.name)
+            Files.copy(
+                library.toPath(),
+                destination.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+            logger.lifecycle("[buildNativeLib] Copied ${library.name} -> ${destination.absolutePath}")
+        }
+    }
+}

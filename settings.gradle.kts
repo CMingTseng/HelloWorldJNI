@@ -1,5 +1,9 @@
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 pluginManagement {
+    // Local development: resolve the org.kmp.jni plugin from the
+    // jni-gradle-plugin module in this repo. External consumers get the
+    // same plugin from JitPack instead (see README).
+    includeBuild("jni-gradle-plugin")
     repositories {
         gradlePluginPortal()
         maven(url = "https://plugins.gradle.org/m2/")

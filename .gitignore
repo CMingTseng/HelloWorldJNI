@@ -137,3 +137,8 @@ target
 .kotlin
 *.podspec
 /common/common.podspec
+
+# JNI plugin outputs
+app/native/
+jni-gradle-plugin/build/
+jni-gradle-plugin/.gradle/

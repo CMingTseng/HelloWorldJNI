@@ -1,0 +1,171 @@
+package org.kmp.jni.gradle
+
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.ArchiveOperations
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.file.RelativePath
+import org.gradle.api.provider.MapProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
+import java.io.File
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.time.Duration
+import javax.inject.Inject
+
+/**
+ * Downloads the target-OS JDK archive and extracts only its `include/`
+ * folder to `build/JDK<version>/define/<targetOs>/include`, so CMake can
+ * compile against the target's `jni.h` / `jni_md.h` when cross-compiling.
+ *
+ * Replaces the original `de.undercouch.download` task: the download is
+ * done with the JDK [HttpClient] (streamed to disk, redirects followed,
+ * `https.proxyHost` system properties honoured), so the plugin has no
+ * external dependencies.
+ */
+abstract class DownloadTargetOsJdkTask @Inject constructor(
+    private val archiveOperations: ArchiveOperations,
+    private val fileSystemOperations: FileSystemOperations,
+) : DefaultTask() {
+
+    @get:Input
+    abstract val targetOs: Property<String>
+
+    @get:Input
+    abstract val jdkVersion: Property<String>
+
+    @get:Input
+    abstract val jdkUrls: MapProperty<String, String>
+
+    /** `build/JDK<version>` — holds `download/` and `define/<targetOs>/include`. */
+    @get:OutputDirectory
+    abstract val jdkDir: DirectoryProperty
+
+    @TaskAction
+    fun downloadAndExtract() {
+        val target = ToolchainSupport.normalizeOs(targetOs.get())
+        val version = jdkVersion.get()
+        val urls = jdkUrls.get().ifEmpty { ToolchainSupport.defaultJdkUrls(version) }
+        val url = urls[target]
+
+        val baseDir = jdkDir.get().asFile
+        val includeDir = File(baseDir, "define/$target/include")
+        includeDir.mkdirs()
+
+        if (url.isNullOrBlank()) {
+            logger.warn(
+                "[downloadTargetOsJdkArchive] No JDK download URL for target OS '$target'; " +
+                    "skipping. buildNativeLib will fall back to the local JDK headers."
+            )
+            return
+        }
+
+        val archiveExtension = when {
+            url.endsWith(".zip") -> "zip"
+            url.endsWith(".tar.gz") || url.endsWith(".tgz") -> "tar.gz"
+            else -> "archive"
+        }
+        val downloadDir = File(baseDir, "download").apply { mkdirs() }
+        val archiveFile = File(downloadDir, "$target.$archiveExtension")
+
+        if (archiveFile.isFile && archiveFile.length() > 0) {
+            logger.lifecycle(
+                "[downloadTargetOsJdkArchive] Reusing downloaded JDK archive: ${archiveFile.absolutePath}"
+            )
+        } else {
+            logger.lifecycle("[downloadTargetOsJdkArchive] Downloading JDK $version for $target from $url")
+            download(url, archiveFile)
+            logger.lifecycle(
+                "[downloadTargetOsJdkArchive] Downloaded to ${archiveFile.absolutePath} " +
+                    "(${archiveFile.length()} bytes)"
+            )
+        }
+
+        // Re-extract from scratch so a changed URL/version cannot leave
+        // stale headers behind (same as the original deleteRecursively).
+        val defineDir = File(baseDir, "define/$target")
+        if (defineDir.exists()) defineDir.deleteRecursively()
+        includeDir.mkdirs()
+
+        logger.lifecycle(
+            "[downloadTargetOsJdkArchive] Extracting 'include' folder to ${includeDir.absolutePath}"
+        )
+        val archiveTree = when (archiveExtension) {
+            "zip" -> archiveOperations.zipTree(archiveFile)
+            else -> archiveOperations.tarTree(archiveOperations.gzip(archiveFile))
+        }
+        fileSystemOperations.copy { spec ->
+            spec.from(archiveTree)
+            spec.include("**/include/**")
+            spec.exclude("**/include/demo/**")
+            spec.includeEmptyDirs = false
+            spec.eachFile { details ->
+                val segments = details.relativePath.segments.toList()
+                val includeIndex = segments.lastIndexOf("include")
+                if (includeIndex < 0) {
+                    details.exclude()
+                } else {
+                    val rest = segments.drop(includeIndex + 1)
+                    if (rest.isEmpty()) {
+                        details.exclude()
+                    } else {
+                        details.relativePath = RelativePath(true, *rest.toTypedArray())
+                    }
+                }
+            }
+            spec.into(includeDir)
+        }
+
+        val jniHeader = File(includeDir, "jni.h")
+        if (!jniHeader.isFile) {
+            throw GradleException(
+                "[downloadTargetOsJdkArchive] Extraction finished but jni.h was not found at " +
+                    "${jniHeader.absolutePath}. Check the JDK archive URL for target '$target': $url"
+            )
+        }
+        logger.lifecycle("[downloadTargetOsJdkArchive] Verified jni.h at ${jniHeader.absolutePath}")
+    }
+
+    private fun download(url: String, destination: File) {
+        val client = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.ALWAYS)
+            .connectTimeout(Duration.ofMinutes(2))
+            .build()
+        val request = HttpRequest.newBuilder(URI.create(url))
+            .timeout(Duration.ofMinutes(30))
+            .header("User-Agent", "org.kmp.jni-gradle-plugin")
+            .GET()
+            .build()
+        val tempFile = File(destination.parentFile, destination.name + ".part")
+        try {
+            val response = client.send(request, HttpResponse.BodyHandlers.ofFile(tempFile.toPath()))
+            if (response.statusCode() !in 200..299) {
+                throw GradleException(
+                    "[downloadTargetOsJdkArchive] Download failed with HTTP ${response.statusCode()} for $url"
+                )
+            }
+            Files.move(
+                tempFile.toPath(),
+                destination.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (e: GradleException) {
+            tempFile.delete()
+            throw e
+        } catch (e: Exception) {
+            tempFile.delete()
+            throw GradleException(
+                "[downloadTargetOsJdkArchive] Failed to download JDK archive from $url: ${e.message}",
+                e,
+            )
+        }
+    }
+}
