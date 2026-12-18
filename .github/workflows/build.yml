@@ -103,10 +103,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      # The ubuntu runner image already ships the Android SDK
+      # (ANDROID_HOME / ANDROID_SDK_ROOT); android-actions/setup-android
+      # failed on this runner, so use the preinstalled sdkmanager.
       - name: Install Android SDK packages
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
       - name: Assemble Android example (JitPack plugin end-to-end)
         run: bash .github/scripts/run-gradle.sh gradle-android.log :android-app:assembleDebug
       - name: Verify APK contains libHelloWorld.so for every ABI
