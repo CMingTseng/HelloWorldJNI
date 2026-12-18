@@ -19,6 +19,7 @@ import org.gradle.api.provider.Property
  *     jdkVersion.set("17")                                         // targetJdkVersion
  *     jdkUrls.put("linux", "https://...")                          // settingJDKUrls
  *     forceZig.set(true)                                           // isForceUseZig
+ *     androidCmakeVersion.set("3.22.1")                            // Android only
  * }
  * ```
  */
@@ -63,4 +64,13 @@ abstract class JniExtension {
      * actually consulted; the plugin honours it.)
      */
     abstract val forceZig: Property<Boolean>
+
+    /**
+     * CMake version AGP should use for `externalNativeBuild.cmake` in
+     * Android projects (must be installed in the Android SDK).
+     * Default: `3.22.1`. Ignored on desktop JVM projects, and ignored
+     * when the user sets `android.externalNativeBuild.cmake.version`
+     * explicitly.
+     */
+    abstract val androidCmakeVersion: Property<String>
 }

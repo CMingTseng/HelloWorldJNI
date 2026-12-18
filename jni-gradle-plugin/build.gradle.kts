@@ -11,7 +11,7 @@ plugins {
 // com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:<tag>;
 // these values only matter for local publishing.
 group = "org.kmp.jni"
-version = "0.0.H"
+version = "0.0.I"
 
 gradlePlugin {
     plugins {
@@ -21,8 +21,9 @@ gradlePlugin {
             displayName = "JNI CMake plugin (Android/JVM desktop)"
             description =
                 "Builds a JNI native library with CMake for Windows/Linux/macOS " +
-                    "(native or cross-compiled via Zig/MinGW), downloading the target " +
-                    "JDK headers automatically."
+                    "(native or cross-compiled via Zig/MinGW) and Android " +
+                    "(via AGP externalNativeBuild), downloading the target " +
+                    "JDK headers automatically on desktop."
         }
     }
 }
