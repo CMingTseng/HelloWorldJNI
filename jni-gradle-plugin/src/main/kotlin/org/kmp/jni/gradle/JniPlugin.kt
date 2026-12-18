@@ -27,12 +27,22 @@ import java.lang.reflect.InvocationTargetException
  * this plugin to a project without those tasks does not fail.
  *
  * Android: when `com.android.application` or `com.android.library`
- * is also applied (in either order), the plugin instead points AGP's
+ * is also applied, the plugin instead points AGP's
  * `externalNativeBuild.cmake` at `CMakeLists.txt` inside
  * [JniExtension.cmakeFolder] and lets AGP/NDK build the `.so` per ABI.
  * The desktop tasks are skipped in Android projects. The AGP
  * extension is manipulated reflectively, so this plugin has no
  * compile-time (or runtime) dependency on a specific AGP version.
+ *
+ * IMPORTANT (Android): apply `org.kmp.jni` BEFORE the Android plugin
+ * in the `plugins { }` block. AGP locks its DSL
+ * (AgpDslLockedException) once its own afterEvaluate has read
+ * externalNativeBuild.cmake.path to configure the project; this
+ * plugin registers its afterEvaluate correction at apply time, so it
+ * only runs before AGP's lock when it is applied first. Applied
+ * after AGP, the correction still works when the early-set values
+ * already match the final jni { } values, and otherwise fails with
+ * an explanatory GradleException.
  */
 class JniPlugin : Plugin<Project> {
 
@@ -55,6 +65,34 @@ class JniPlugin : Plugin<Project> {
         // sam-with-receiver compiler plugin turns Action lambdas into
         // receiver lambdas (no `it`, no explicit parameter), so plain
         // SAM lambda syntax does not compile in this module.
+
+        // Android correction pass, registered FIRST, before anything
+        // else in apply(). Gradle runs afterEvaluate actions in
+        // registration order, and AGP registers its own when the
+        // Android plugin is applied -- after which it locks the DSL
+        // (AgpDslLockedException: "It is too late to set path").
+        // Registering here, at apply time, means this correction runs
+        // before AGP's lock as long as the user applies org.kmp.jni
+        // BEFORE com.android.application / com.android.library.
+        // (Registering inside the withId callback instead was too
+        // late: withId fires while AGP is being applied, i.e. after
+        // AGP already queued its afterEvaluate.) The early-set values
+        // are filled in by the withId callback below; the correction
+        // only overwrites values this plugin itself set early, never
+        // values the user set explicitly in android { }.
+        var earlyAndroidPath: File? = null
+        var earlyAndroidVersion: String? = null
+        project.afterEvaluate(object : Action<Project> {
+            override fun execute(evaluated: Project) {
+                if (!isAndroidProject(evaluated)) return
+                configureAndroidExternalNativeBuild(
+                    evaluated, extension,
+                    requireCMakeLists = true,
+                    pluginSetPath = earlyAndroidPath,
+                    pluginSetVersion = earlyAndroidVersion,
+                )
+            }
+        })
 
         // Android projects must not run the desktop tasks: AGP builds
         // the native library itself via externalNativeBuild.
@@ -171,36 +209,28 @@ class JniPlugin : Plugin<Project> {
             }
         })
 
-        // Android integration, regardless of plugin application order.
+        // Android integration. Apply org.kmp.jni BEFORE the Android
+        // plugin (see the afterEvaluate registration above).
         var androidConfigured = false
         val onAndroidPlugin = object : Action<Plugin<*>> {
             override fun execute(plugin: Plugin<*>) {
                 if (androidConfigured) return
                 androidConfigured = true
-                // Configure immediately with current extension values
-                // so AGP sees a non-null externalNativeBuild.cmake.path
-                // when it creates its native build tasks, then again in
-                // afterEvaluate once the user's jni { } block (which
-                // runs after the plugins block) has set final values.
-                // The second pass only overwrites values this plugin
-                // itself set in the first pass.
-                val earlyPath = File(
+                // Early-set with current extension values so AGP sees
+                // a non-null externalNativeBuild.cmake.path when it
+                // creates its native build tasks. The user's jni { }
+                // block runs after the plugins block, so these may
+                // still be defaults; the afterEvaluate correction
+                // registered at apply time overwrites them with the
+                // final jni { } values before AGP locks its DSL.
+                earlyAndroidPath = File(
                     extension.cmakeFolder.get().asFile, "CMakeLists.txt"
                 )
-                val earlyVersion = extension.androidCmakeVersion.get()
+                earlyAndroidVersion = extension.androidCmakeVersion.get()
                 configureAndroidExternalNativeBuild(
                     project, extension, requireCMakeLists = false,
                     pluginSetPath = null, pluginSetVersion = null,
                 )
-                project.afterEvaluate(object : Action<Project> {
-                    override fun execute(evaluated: Project) {
-                        configureAndroidExternalNativeBuild(
-                            evaluated, extension,
-                            requireCMakeLists = true, pluginSetPath = earlyPath,
-                            pluginSetVersion = earlyVersion,
-                        )
-                    }
-                })
             }
         }
         project.plugins.withId("com.android.application", onAndroidPlugin)
@@ -246,21 +276,27 @@ class JniPlugin : Plugin<Project> {
             // plugin set early (before jni { } ran) and jni.cmakeFolder
             // has since changed. A path the user set explicitly in
             // android { } is never overwritten.
+            var effectivePath = currentPath
             if (currentPath == null || currentPath == pluginSetPath) {
-                cmake.javaClass
-                    .getMethod("setPath", File::class.java)
-                    .invoke(cmake, cmakeLists)
+                setCmakeProperty(
+                    cmake, "setPath", File::class.java, cmakeLists,
+                    currentValue = currentPath, propertyName = "path",
+                )
+                effectivePath = cmakeLists
             }
             val currentVersion = invokeGetterOrNull(cmake, "getVersion") as String?
+            var effectiveVersion = currentVersion
             if (currentVersion.isNullOrBlank() || currentVersion == pluginSetVersion) {
-                cmake.javaClass
-                    .getMethod("setVersion", String::class.java)
-                    .invoke(cmake, extension.androidCmakeVersion.get())
+                val targetVersion = extension.androidCmakeVersion.get()
+                setCmakeProperty(
+                    cmake, "setVersion", String::class.java, targetVersion,
+                    currentValue = currentVersion, propertyName = "version",
+                )
+                effectiveVersion = targetVersion
             }
             project.logger.lifecycle(
                 "[org.kmp.jni] Android externalNativeBuild.cmake: " +
-                    "path=${currentPath ?: cmakeLists}, " +
-                    "version=${currentVersion ?: extension.androidCmakeVersion.get()}"
+                    "path=$effectivePath, version=$effectiveVersion"
             )
         } catch (e: GradleException) {
             throw e
@@ -277,6 +313,57 @@ class JniPlugin : Plugin<Project> {
                 e,
             )
         }
+    }
+
+    /**
+     * Reflectively calls a setter on AGP's externalNativeBuild.cmake
+     * object. If AGP has already locked its DSL
+     * (AgpDslLockedException -- detected by class name so no AGP type
+     * is imported), the set is silently accepted when the current
+     * value already equals the target; otherwise a GradleException
+     * explains the plugin-order fix.
+     */
+    private fun setCmakeProperty(
+        cmake: Any,
+        setterName: String,
+        valueType: Class<*>,
+        targetValue: Any,
+        currentValue: Any?,
+        propertyName: String,
+    ) {
+        try {
+            cmake.javaClass.getMethod(setterName, valueType)
+                .invoke(cmake, targetValue)
+        } catch (e: InvocationTargetException) {
+            val cause = e.targetException
+            if (!isAgpDslLocked(cause)) throw e
+            if (currentValue == targetValue) return
+            throw GradleException(
+                "[org.kmp.jni] AGP has already locked its DSL, so " +
+                    "externalNativeBuild.cmake.$propertyName cannot be changed " +
+                    "from '$currentValue' to '$targetValue' " +
+                    "(${cause.javaClass.simpleName}: ${cause.message}). " +
+                    "Apply org.kmp.jni BEFORE com.android.application / " +
+                    "com.android.library in the plugins { } block so this " +
+                    "plugin can configure externalNativeBuild before AGP " +
+                    "locks it, or set externalNativeBuild.cmake.$propertyName " +
+                    "manually inside your android { } block.",
+                cause,
+            )
+        }
+    }
+
+    private fun isAgpDslLocked(throwable: Throwable?): Boolean {
+        var current: Throwable? = throwable
+        while (current != null) {
+            var type: Class<*>? = current.javaClass
+            while (type != null) {
+                if (type.name.endsWith("AgpDslLockedException")) return true
+                type = type.superclass
+            }
+            current = current.cause
+        }
+        return false
     }
 
     private fun invokeGetter(target: Any, methodName: String): Any =
