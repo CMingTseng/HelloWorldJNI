@@ -144,7 +144,10 @@ toolchain `.cmake` 檔已打包在 plugin jar 內，執行期自動抽到
 
 ## Android 使用
 
-Android 模組同時套用 AGP 與本 plugin（順序不限），plugin 偵測到
+Android 模組同時套用 AGP 與本 plugin，**`org.kmp.jni` 必須放在
+Android plugin 之前**（AGP 的 afterEvaluate 讀完
+externalNativeBuild 後會鎖 DSL，plugin 的修正要在鎖之前跑），
+plugin 偵測到
 `com.android.application` / `com.android.library` 後會自動設定
 `android.externalNativeBuild.cmake.path` 指向 `jni.cmakeFolder` 下的
 `CMakeLists.txt`，並設定 cmake version（`jni.androidCmakeVersion`，
@@ -155,8 +158,9 @@ Android 模組同時套用 AGP 與本 plugin（順序不限），plugin 偵測�
 ```kotlin
 // android-app/build.gradle.kts
 plugins {
-    alias(libs.plugins.android.application)
+    // org.kmp.jni 必須在 Android plugin 之前
     id("org.kmp.jni") version "0.0.J"
+    alias(libs.plugins.android.application)
 }
 
 android {

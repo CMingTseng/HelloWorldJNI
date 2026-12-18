@@ -1,10 +1,13 @@
 plugins {
-    alias(libs.plugins.android.application)
     // Same plugin as the desktop example, consumed from JitPack.
     // In an Android project it auto-configures
     // android.externalNativeBuild.cmake (path + version) instead of
     // running the desktop buildNativeLib task.
-    id("org.kmp.jni") version "0.0.I"
+    // IMPORTANT: org.kmp.jni must be applied BEFORE the Android
+    // plugin, so its afterEvaluate correction runs before AGP locks
+    // its DSL (AgpDslLockedException).
+    id("org.kmp.jni") version "0.0.J"
+    alias(libs.plugins.android.application)
 }
 
 android {
