@@ -49,3 +49,4 @@ plugins {
 
 rootProject.name = "HelloWorldJNI"
 include(":app")
+include(":android-app")

@@ -6,9 +6,9 @@
 原生編譯與跨平台編譯，產物自動複製到輸出目錄，並接好 `run` / `test` /
 `jar` 的相依與 `java.library.path`。
 
-> 現況誠實說明：目前是 **JVM（desktop）** 路線。Android 尚未接上
-> （`app` 還沒有 Android plugin / `externalNativeBuild`），列為後續工作；
-> CMakeLists 與 toolchain 檔已預留給之後共用。
+> Desktop JVM 與 Android 共用同一份 CMakeLists / C++ 原始碼：
+> desktop 由 plugin 的 `buildNativeLib` 建置，Android 由 plugin
+> 自動接 AGP `externalNativeBuild`、NDK 逐 ABI 建置。
 
 ## 專案結構
 
@@ -22,6 +22,7 @@ HelloWorldJNI
 │           ├── CMakeLists.txt
 │           ├── HelloWorld.cpp / HelloWorld.h
 │           └── toolchains/*.cmake      # 可選；沒有時用 plugin 內建的
+├── android-app/                        # Android 範例（共用 app/src/main/jni）
 ├── jni-gradle-plugin/                  # Gradle plugin 本體
 │   ├── build.gradle.kts                # java-gradle-plugin + maven-publish
 │   └── src/main/
@@ -141,11 +142,52 @@ toolchain `.cmake` 檔已打包在 plugin jar 內，執行期自動抽到
 `ExecOperations` / `FileSystemOperations` / `ArchiveOperations` 與
 `@Input` / `@OutputDirectory` 註解，目標是同時相容 Gradle 9.x。
 
+## Android 使用
+
+Android 模組同時套用 AGP 與本 plugin（順序不限），plugin 偵測到
+`com.android.application` / `com.android.library` 後會自動設定
+`android.externalNativeBuild.cmake.path` 指向 `jni.cmakeFolder` 下的
+`CMakeLists.txt`，並設定 cmake version（`jni.androidCmakeVersion`，
+預設 `3.22.1`，須已裝在 Android SDK）。使用者在 `android { }` 裡
+自己寫的值不會被覆蓋。Android 專案不會跑 desktop 的
+`downloadTargetOsJdkArchive` / `buildNativeLib`。
+
+```kotlin
+// android-app/build.gradle.kts
+plugins {
+    alias(libs.plugins.android.application)
+    id("org.kmp.jni") version "0.0.I"
+}
+
+android {
+    namespace = "org.kmp.jni.android"
+    compileSdk = 35
+    ndkVersion = "27.0.12077973"
+    defaultConfig {
+        minSdk = 24
+        targetSdk = 35
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    }
+}
+
+jni {
+    // 與 desktop 範例共用同一份 native 原始碼
+    cmakeFolder.set(layout.projectDirectory.dir("../app/src/main/jni"))
+}
+```
+
+CMakeLists 在 Android 下走 `ANDROID` 分支：`jni.h` 來自 NDK sysroot，
+並 link `log` / `android`。Java 端 `System.loadLibrary("HelloWorld")`
+與 native 方法簽名和 desktop 相同，同一份 `HelloWorld.cpp` 直接可用。
+
 ## 跑範例
 
 ```bash
 ./gradlew :app:run
 # Hello from C++ World!
+
+./gradlew :android-app:assembleDebug
+# APK 內含 lib/arm64-v8a、lib/armeabi-v7a、lib/x86_64 的 libHelloWorld.so
 ```
 
 ## 發布（維護者）
@@ -154,6 +196,8 @@ toolchain `.cmake` 檔已打包在 plugin jar 內，執行期自動抽到
 2. JitPack 依 `jitpack.yml` 用 JDK 17 跑
    `./gradlew -p jni-gradle-plugin publishToMavenLocal`，
    之後消費者即可用上面的座標引用該 tag。
-3. GitHub Actions 會在 push 時於 Ubuntu 跑 `:app:run` 全鏈路驗證與
-   plugin 的 `publishToMavenLocal`；Windows / macOS job 跑
-   `buildNativeLib`（目前標 `continue-on-error`，待實測轉綠後移除）。
+3. GitHub Actions 會在 push 時於 Linux / Windows / macOS 跑
+   `:app:run` 全鏈路驗證（plugin 從 JitPack 解析）與 plugin 的
+   `publishToMavenLocal`；Android job 跑
+   `:android-app:assembleDebug` 並驗證 APK 內含各 ABI 的
+   `libHelloWorld.so`。
