@@ -31,9 +31,12 @@ HelloWorldJNI
 └── .github/workflows/build.yml         # CI：Linux 全鏈路 + Win/macOS 建置
 ```
 
-本機開發時，根 `settings.gradle.kts` 用
-`pluginManagement.includeBuild("jni-gradle-plugin")` 解析 plugin，
-所以改 plugin 原始碼後直接跑範例就能驗證，不必先發布。
+範例 `app` 直接從 JitPack 掛已發布的 plugin（根 `settings.gradle.kts`
+的 resolutionStrategy 把 `org.kmp.jni` 對應到 JitPack 座標），
+clone 下來跑 `:app:run` 就是 consumer 端的完整驗證。
+本機改 plugin 原始碼時，把 settings 換回
+`pluginManagement.includeBuild("jni-gradle-plugin")` 並拿掉
+app 裡的 plugin version，即可不發布直接驗證。
 
 ## 在自己的專案使用（JitPack）
 

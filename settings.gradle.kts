@@ -1,11 +1,14 @@
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 pluginManagement {
-    // Local development: resolve the org.kmp.jni plugin from the
-    // jni-gradle-plugin module in this repo. External consumers get the
-    // same plugin from JitPack instead (see README).
-    includeBuild("jni-gradle-plugin")
+    // The app consumes the org.kmp.jni plugin from JitPack, exactly
+    // like an external consumer would, so cloning this repo and
+    // running :app:run verifies the published artifact end to end.
+    // (For local plugin development, swap this back to
+    // includeBuild("jni-gradle-plugin") and drop the version in
+    // app/build.gradle.kts.)
     repositories {
+        maven { url = uri("https://jitpack.io") }
         // Keep this list minimal. The previous template listed a dozen
         // extra repositories (aliyun mirrors, jitpack, xposed, huawei,
         // commonsware, a raw.githubusercontent repo, and one URL with a
@@ -18,6 +21,13 @@ pluginManagement {
         gradlePluginPortal()
         mavenCentral()
         google()
+    }
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "org.kmp.jni") {
+                useModule("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:${requested.version}")
+            }
+        }
     }
 }
 

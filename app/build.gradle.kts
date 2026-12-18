@@ -1,10 +1,10 @@
 plugins {
     application
     alias(libs.plugins.kotlin.jvm)
-    // JNI native build logic lives in the jni-gradle-plugin module
-    // (resolved locally via pluginManagement.includeBuild in
-    // settings.gradle.kts, or from JitPack for external consumers).
-    id("org.kmp.jni")
+    // JNI native build logic lives in the jni-gradle-plugin module,
+    // consumed here from JitPack (see settings.gradle.kts
+    // resolutionStrategy) at the published test version.
+    id("org.kmp.jni") version "0.0.H"
 }
 
 application {
