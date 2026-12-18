@@ -39,11 +39,10 @@ jobs:
           path: "*.log"
           if-no-files-found: ignore
 
-  # Native build on Windows (Zig + Ninja route). Marked
-  # continue-on-error until it has been observed green on a real runner.
+  # Native build on Windows (Zig + Ninja route). Observed green
+  # on a real runner since 0.0.G, so failures now fail the workflow.
   windows:
     runs-on: windows-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -66,11 +65,10 @@ jobs:
           path: "*.log"
           if-no-files-found: ignore
 
-  # Native build on macOS (Apple clang route). Marked
-  # continue-on-error until it has been observed green on a real runner.
+  # Native build on macOS (Apple clang route). Observed green
+  # on a real runner since 0.0.G, so failures now fail the workflow.
   macos:
     runs-on: macos-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
