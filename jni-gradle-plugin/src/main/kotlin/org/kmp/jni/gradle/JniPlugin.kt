@@ -65,6 +65,13 @@ class JniPlugin : Plugin<Project> {
         extension.targetArch.convention(
             project.findProperty("jni.targetArch")?.toString() ?: "x86_64"
         )
+        // -Pjni.targets=windows,linux,macos:aarch64 for CI /
+        // command-line multi-target builds; empty = single target.
+        extension.targets.convention(
+            project.findProperty("jni.targets")?.toString()
+                ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?: emptyList()
+        )
         project.findProperty("jni.appleSdkPath")?.toString()
             ?.takeIf { it.isNotBlank() }?.let { sdkPath ->
                 val sdkDir = project.objects.directoryProperty()
@@ -126,6 +133,11 @@ class JniPlugin : Plugin<Project> {
                     )
                     task.onlyIf(notAndroid)
                     task.targetOs.convention(extension.targetOs)
+                    task.targets.convention(extension.targets)
+                    task.targetArch.convention(extension.targetArch)
+                    task.appleSdkPath.convention(
+                        extension.appleSdkPath.map { dir -> dir.asFile.absolutePath }
+                    )
                     task.jdkVersion.convention(extension.jdkVersion)
                     task.jdkUrls.convention(extension.jdkUrls)
                     task.jdkDir.convention(
@@ -151,29 +163,17 @@ class JniPlugin : Plugin<Project> {
                     task.cmakeFolder.convention(extension.cmakeFolder)
                     task.buildType.convention(extension.buildType)
                     task.targetOs.convention(extension.targetOs)
+                    task.targets.convention(extension.targets)
                     task.targetArch.convention(extension.targetArch)
                     task.appleSdkPath.convention(
                         extension.appleSdkPath.map { dir -> dir.asFile.absolutePath }
                     )
                     task.forceZig.convention(extension.forceZig)
-                    task.jdkIncludeDir.convention(
-                        downloadTask.flatMap { download ->
-                            download.jdkDir.flatMap { jdkDir ->
-                                extension.targetOs.map { target ->
-                                    jdkDir.dir("define/${ToolchainSupport.normalizeOs(target)}/include")
-                                }
-                            }
-                        }
+                    task.jdkDir.convention(
+                        downloadTask.flatMap { download -> download.jdkDir }
                     )
-                    task.cmakeBuildDir.convention(
-                        project.layout.buildDirectory.dir(
-                            extension.targetOs.flatMap { target ->
-                                extension.targetArch.map { arch ->
-                                    ".cxx/${ToolchainSupport.normalizeOs(target)}" +
-                                        "-${ToolchainSupport.normalizeArch(arch)}"
-                                }
-                            }
-                        )
+                    task.cmakeBuildRoot.convention(
+                        project.layout.buildDirectory.dir(".cxx")
                     )
                     task.toolchainExtractDir.convention(
                         project.layout.buildDirectory.dir("jni-toolchains")
@@ -196,7 +196,7 @@ class JniPlugin : Plugin<Project> {
                             override fun execute(it: Task) {
                                 task.systemProperty(
                                     "java.library.path",
-                                    extension.outputFolder.get().asFile.absolutePath,
+                                    nativeLibraryPath(extension).absolutePath,
                                 )
                             }
                         })
@@ -213,7 +213,7 @@ class JniPlugin : Plugin<Project> {
                             override fun execute(it: Task) {
                                 task.systemProperty(
                                     "java.library.path",
-                                    extension.outputFolder.get().asFile.absolutePath,
+                                    nativeLibraryPath(extension).absolutePath,
                                 )
                             }
                         })
@@ -257,6 +257,31 @@ class JniPlugin : Plugin<Project> {
         }
         project.plugins.withId("com.android.application", onAndroidPlugin)
         project.plugins.withId("com.android.library", onAndroidPlugin)
+    }
+
+    /**
+     * Directory `run`/`test` should load the native library from:
+     * [JniExtension.outputFolder] in single-target mode; in
+     * multi-target mode the host OS/arch subdirectory
+     * (`outputFolder/<hostOs>-<arch>`, preferring an exact arch
+     * match), falling back to the output folder itself when no
+     * host target was built (e.g. it was skipped).
+     */
+    private fun nativeLibraryPath(extension: JniExtension): File {
+        val outputDir = extension.outputFolder.get().asFile
+        val entries = extension.targets.get()
+        if (entries.isEmpty()) return outputDir
+        val parsed = ToolchainSupport.parseTargets(
+            entries, extension.targetArch.get()
+        )
+        val host = ToolchainSupport.hostOs()
+        val hostArch = ToolchainSupport.hostArch()
+        val hostTarget = parsed.firstOrNull {
+            it.os == host && it.arch == hostArch
+        } ?: parsed.firstOrNull { it.os == host }
+            ?: return outputDir
+        val dir = File(outputDir, hostTarget.id)
+        return if (dir.isDirectory) dir else outputDir
     }
 
     private fun isAndroidProject(project: Project): Boolean =

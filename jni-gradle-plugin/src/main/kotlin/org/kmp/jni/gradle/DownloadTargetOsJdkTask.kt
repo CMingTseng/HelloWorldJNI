@@ -9,9 +9,11 @@ import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileCopyDetails
 import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.file.RelativePath
+import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
 import java.io.File
@@ -25,9 +27,13 @@ import java.time.Duration
 import javax.inject.Inject
 
 /**
- * Downloads the target-OS JDK archive and extracts only its `include/`
- * folder to `build/JDK<version>/define/<targetOs>/include`, so CMake can
- * compile against the target's `jni.h` / `jni_md.h` when cross-compiling.
+ * Downloads the target-OS JDK archive(s) and extracts only their
+ * `include/` folder to `build/JDK<version>/define/<targetOs>/include`,
+ * so CMake can compile against the target's `jni.h` / `jni_md.h` when
+ * cross-compiling. In multi-target mode (`jni.targets`) one archive is
+ * fetched per distinct target OS; a `macos` entry without
+ * `jni.appleSdkPath` is skipped here too (buildNativeLib warns and
+ * skips producing it), so no macOS JDK is downloaded for nothing.
  *
  * Replaces the original `de.undercouch.download` task: the download is
  * done with the JDK [HttpClient] (streamed to disk, redirects followed,
@@ -42,6 +48,22 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
     @get:Input
     abstract val targetOs: Property<String>
 
+    /** Multi-target entries (`jni.targets`); empty = single [targetOs]. */
+    @get:Input
+    abstract val targets: ListProperty<String>
+
+    /** Default arch for `jni.targets` entries without one. */
+    @get:Input
+    abstract val targetArch: Property<String>
+
+    /**
+     * `jni.appleSdkPath` as a plain path string, only used to decide
+     * whether a multi-target `macos` entry will actually be built.
+     */
+    @get:Input
+    @get:Optional
+    abstract val appleSdkPath: Property<String>
+
     @get:Input
     abstract val jdkVersion: Property<String>
 
@@ -54,9 +76,45 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
 
     @TaskAction
     fun downloadAndExtract() {
-        val target = ToolchainSupport.normalizeOs(targetOs.get())
         val version = jdkVersion.get()
         val urls = jdkUrls.get().ifEmpty { ToolchainSupport.defaultJdkUrls(version) }
+        for (target in targetOsList()) {
+            downloadAndExtractOne(target, version, urls)
+        }
+    }
+
+    /**
+     * Distinct target OSes whose JDK headers are needed. Single-target
+     * mode: just [targetOs]. Multi-target mode: every OS in [targets],
+     * except `macos` when `jni.appleSdkPath` is unset (that entry is
+     * skipped by buildNativeLib, so its headers are not needed).
+     */
+    private fun targetOsList(): List<String> {
+        val entries = targets.get()
+        if (entries.isEmpty()) {
+            return listOf(ToolchainSupport.normalizeOs(targetOs.get()))
+        }
+        val parsed = ToolchainSupport.parseTargets(entries, targetArch.get())
+        val macosSkipped = appleSdkPath.orNull.isNullOrBlank()
+        return parsed.map { it.os }.distinct().filter { os ->
+            if (os == "macos" && macosSkipped) {
+                logger.lifecycle(
+                    "[downloadTargetOsJdkArchive] Skipping macOS JDK download: " +
+                        "multi-target build without jni.appleSdkPath " +
+                        "(macOS output will be skipped by buildNativeLib)."
+                )
+                false
+            } else {
+                true
+            }
+        }
+    }
+
+    private fun downloadAndExtractOne(
+        target: String,
+        version: String,
+        urls: Map<String, String>,
+    ) {
         val url = urls[target]
 
         val baseDir = jdkDir.get().asFile

@@ -233,3 +233,51 @@ jobs:
           name: gradle-logs-windows-cross-macos
           path: "*.log"
           if-no-files-found: ignore
+
+  # Multi-target build from Linux: windows + linux + macos in one
+  # buildNativeLib run, without appleSdkPath. The macos entry must be
+  # skipped with a warning (no Apple SDK), the build must still
+  # succeed, and the windows/linux products must land in per-target
+  # subdirectories of app/native/. Uses the in-repo plugin via
+  # includeBuild, like the cross jobs above.
+  linux-multi-target:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Use in-repo plugin
+        run: python3 .github/scripts/use-local-jni-plugin.py
+      - name: Multi-target build (windows,linux,macos:aarch64; no Apple SDK)
+        run: >-
+          bash .github/scripts/run-gradle.sh gradle-multi-target.log
+          :app:buildNativeLib
+          "-Pjni.targets=windows,linux,macos:aarch64"
+      - name: Verify per-target products and macOS skip
+        run: |
+          ls -R app/native
+          DLL=app/native/windows-x86_64/HelloWorld.dll
+          SO=app/native/linux-x86_64/libHelloWorld.so
+          ls -l "$DLL" "$SO"
+          file "$DLL" | grep -qi "PE32"
+          file "$SO" | grep -q "ELF"
+          if [ -e app/native/macos-aarch64 ]; then
+            echo "::error::macos-aarch64 output exists but should have been skipped without appleSdkPath"
+            exit 1
+          fi
+          grep -q "Skipping macOS target" gradle-multi-target.log
+          echo "Multi-target products OK; macOS skipped as expected."
+      - name: Upload Gradle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-logs-linux-multi-target
+          path: "*.log"
+          if-no-files-found: ignore

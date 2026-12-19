@@ -1,6 +1,7 @@
 package org.kmp.jni.gradle
 
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 
@@ -17,6 +18,7 @@ import org.gradle.api.provider.Property
  *     outputFolder.set(layout.projectDirectory.dir("native"))      // jniOutputFolder
  *     targetOs.set("linux")                                        // targetOsForJni
  *     targetArch.set("aarch64")                                    // macOS cross only
+ *     targets.set(listOf("windows", "linux", "macos:aarch64"))    // multi-target
  *     appleSdkPath.set(file("/path/to/MacOSX.sdk"))                // optional, macOS only
  *     jdkVersion.set("17")                                         // targetJdkVersion
  *     jdkUrls.put("linux", "https://...")                          // settingJDKUrls
@@ -55,6 +57,31 @@ abstract class JniExtension {
      * `jni { }` value wins over the Gradle property).
      */
     abstract val targetArch: Property<String>
+
+    /**
+     * Multi-target build: produce the native library for several
+     * OS/arch combinations in one `buildNativeLib` run. Each entry
+     * is `"os"` or `"os:arch"` (e.g. `"windows"`, `"linux"`,
+     * `"macos:aarch64"`, `"macos:x86_64"`; an entry without an arch
+     * uses [targetArch]). When empty (the default) the single
+     * [targetOs] / [targetArch] target is built exactly as before,
+     * with the product flattened into [outputFolder]. When set,
+     * each product goes to `outputFolder/<os>-<arch>/` so same-named
+     * libraries do not overwrite each other, and [targetOs] is
+     * ignored.
+     *
+     * Skip rule: in multi-target mode a `macos` entry is skipped
+     * (with a warning, without failing the build) when
+     * [appleSdkPath] is not set -- the remaining targets still
+     * build. Set [appleSdkPath] to include macOS in a multi-target
+     * build, or build macOS on its own via `targetOs=macos`, which
+     * keeps using Zig's libSystem stubs without an SDK.
+     *
+     * Can also be set from the command line / CI via
+     * `-Pjni.targets=windows,linux,macos:aarch64` (an explicit
+     * `jni { }` value wins).
+     */
+    abstract val targets: ListProperty<String>
 
     /**
      * Optional path to an extracted Apple (macOS) SDK, used as the

@@ -4,6 +4,7 @@ import org.gradle.api.Action
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
@@ -28,7 +29,11 @@ import javax.inject.Inject
  * JDK include dirs to CMake as `GRADLE_MANAGED_JNI_INCLUDE_DIR` /
  * `GRADLE_MANAGED_JNI_MD_INCLUDE_DIR`, runs configure + build, renames
  * `lib*.dll` to `*.dll`, and copies the resulting `.dll` / `.so` /
- * `.dylib` flattened into the output folder.
+ * `.dylib` flattened into the output folder. In multi-target mode
+ * (`jni.targets`) every entry is built in turn and its product goes
+ * to `outputFolder/<os>-<arch>/`; a `macos` entry without
+ * `jni.appleSdkPath` is skipped with a warning instead of failing,
+ * so the remaining platforms still produce output.
  *
  * Differences from the original script (deliberate fixes):
  * - compiler probing happens at execution time, not configuration time;
@@ -58,6 +63,14 @@ abstract class BuildNativeLibTask @Inject constructor(
     abstract val targetArch: Property<String>
 
     /**
+     * Multi-target entries (`jni.targets`): `"os"` / `"os:arch"`.
+     * Empty = single [targetOs] / [targetArch] target, product
+     * flattened into [outputFolder] as before.
+     */
+    @get:Input
+    abstract val targets: ListProperty<String>
+
+    /**
      * Optional user-supplied Apple SDK path (`jni.appleSdkPath`), as a
      * plain path string so the (huge) SDK directory is not hashed as
      * a task input. Resolved to a MacOSX sysroot at execution time.
@@ -69,14 +82,17 @@ abstract class BuildNativeLibTask @Inject constructor(
     @get:Input
     abstract val forceZig: Property<Boolean>
 
-    /** Downloaded target JDK `include/` directory (output of the download task). */
+    /**
+     * Downloaded JDK base directory (output of the download task);
+     * per-target headers live in `define/<os>/include` under it.
+     */
     @get:InputDirectory
     @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val jdkIncludeDir: DirectoryProperty
+    abstract val jdkDir: DirectoryProperty
 
-    /** CMake build directory, `build/.cxx/<targetOs>`. */
+    /** CMake build root; per-target build dirs are `<root>/<os>-<arch>`. */
     @get:OutputDirectory
-    abstract val cmakeBuildDir: DirectoryProperty
+    abstract val cmakeBuildRoot: DirectoryProperty
 
     /** Where bundled toolchain files are extracted when the consumer has none. */
     @get:OutputDirectory
@@ -95,22 +111,79 @@ abstract class BuildNativeLibTask @Inject constructor(
     @TaskAction
     fun buildNativeLib() {
         val host = ToolchainSupport.hostOs()
-        val target = ToolchainSupport.normalizeOs(targetOs.get())
-        val arch = ToolchainSupport.normalizeArch(targetArch.get())
+        val entries = targets.get()
+        val multiTarget = entries.isNotEmpty()
+        val effectiveTargets = if (multiTarget) {
+            ToolchainSupport.parseTargets(entries, targetArch.get())
+        } else {
+            listOf(
+                ToolchainSupport.Target(
+                    ToolchainSupport.normalizeOs(targetOs.get()),
+                    ToolchainSupport.normalizeArch(targetArch.get()),
+                )
+            )
+        }
+        if (multiTarget) {
+            logger.lifecycle(
+                "[buildNativeLib] Multi-target build: " +
+                    effectiveTargets.joinToString(", ") { it.id }
+            )
+        }
+        var built = 0
+        for (target in effectiveTargets) {
+            if (multiTarget && target.os == "macos" &&
+                appleSdkPath.orNull.isNullOrBlank()
+            ) {
+                // Multi-target skip rule: without a user-supplied
+                // Apple SDK the macOS entry is skipped (not failed)
+                // so Windows/Linux output is still produced. The
+                // single-target targetOs=macos route is unaffected
+                // and keeps building via Zig's libSystem stubs.
+                logger.warn(
+                    "[buildNativeLib] Skipping macOS target (${target.id}): " +
+                        "jni.appleSdkPath is not set, so no Apple SDK is " +
+                        "available for the multi-target build. The other " +
+                        "targets will still be built. To include macOS, " +
+                        "set jni.appleSdkPath to an extracted MacOSX SDK " +
+                        "directory, or build macOS on its own with " +
+                        "targetOs=macos (Zig libSystem stub route, no " +
+                        "Apple frameworks)."
+                )
+                continue
+            }
+            buildOne(host, target, multiTarget)
+            built++
+        }
+        if (built == 0) {
+            logger.warn(
+                "[buildNativeLib] No native library was built: every " +
+                    "target was skipped (see warnings above)."
+            )
+        }
+    }
+
+    /** Builds one OS/arch target and copies its product out. */
+    private fun buildOne(
+        host: String,
+        targetEntry: ToolchainSupport.Target,
+        multiTarget: Boolean,
+    ) {
+        val target = targetEntry.os
+        val arch = targetEntry.arch
         if (target == "macos") {
             if (arch !in listOf("x86_64", "aarch64")) {
                 throw GradleException(
-                    "[buildNativeLib] Unsupported jni.targetArch '$arch' for macos; " +
+                    "[buildNativeLib] Unsupported arch '$arch' for macos; " +
                         "supported: x86_64, aarch64 (arm64)."
                 )
             }
         } else if (arch != "x86_64") {
             throw GradleException(
-                "[buildNativeLib] jni.targetArch '$arch' is only supported for " +
+                "[buildNativeLib] Arch '$arch' is only supported for " +
                     "macos targets; $target is currently x86_64-only."
             )
         }
-        val appleSdkRoot = resolveAppleSdkRoot(target)
+        val appleSdkRoot = resolveAppleSdkRoot(target, multiTarget)
         val sourceDir = cmakeFolder.get().asFile
         if (!sourceDir.isDirectory) {
             throw GradleException(
@@ -130,13 +203,14 @@ abstract class BuildNativeLibTask @Inject constructor(
                 (appleSdkRoot?.let { " appleSdk=${it.absolutePath}" } ?: "")
         )
 
-        val includeDir = resolveJniIncludeDir()
+        val includeDir = resolveJniIncludeDir(target)
         val mdIncludeDir = File(includeDir, ToolchainSupport.jniMdSubDir(target))
 
         val plan = planFor(host, target, arch, appleSdkRoot)
         logger.lifecycle("[buildNativeLib] ${plan.description} (generator: ${plan.generator})")
 
-        val buildDir = cmakeBuildDir.get().asFile.apply { mkdirs() }
+        val buildDir = File(cmakeBuildRoot.get().asFile, targetEntry.id)
+            .apply { mkdirs() }
         val configureArgs = mutableListOf(
             cmake,
             "-S", sourceDir.absolutePath,
@@ -177,7 +251,12 @@ abstract class BuildNativeLibTask @Inject constructor(
         })
 
         renameLibDlls(buildDir)
-        copyLibraries(buildDir)
+        val outputDir = if (multiTarget) {
+            File(outputFolder.get().asFile, targetEntry.id)
+        } else {
+            outputFolder.get().asFile
+        }
+        copyLibraries(buildDir, outputDir)
     }
 
     /**
@@ -185,19 +264,23 @@ abstract class BuildNativeLibTask @Inject constructor(
      * targets. Returns null when unset (Zig libSystem stub route);
      * warns and ignores it for non-macOS targets.
      */
-    private fun resolveAppleSdkRoot(target: String): File? {
+    private fun resolveAppleSdkRoot(target: String, multiTarget: Boolean): File? {
         val raw = appleSdkPath.orNull?.takeIf { it.isNotBlank() } ?: return null
         if (target != "macos") {
-            logger.warn(
-                "[buildNativeLib] jni.appleSdkPath is set but target is $target; ignoring it."
-            )
+            // In multi-target mode the SDK belongs to the macos
+            // entry; warning once per other target is just noise.
+            if (!multiTarget) {
+                logger.warn(
+                    "[buildNativeLib] jni.appleSdkPath is set but target is $target; ignoring it."
+                )
+            }
             return null
         }
         return ToolchainSupport.resolveMacOsSdkRoot(File(raw))
     }
 
-    private fun resolveJniIncludeDir(): File {
-        val downloaded = jdkIncludeDir.get().asFile
+    private fun resolveJniIncludeDir(target: String): File {
+        val downloaded = File(jdkDir.get().asFile, "define/$target/include")
         if (File(downloaded, "jni.h").isFile) return downloaded
         val localInclude = File(System.getProperty("java.home"), "include")
         if (File(localInclude, "jni.h").isFile) {
@@ -462,8 +545,8 @@ abstract class BuildNativeLibTask @Inject constructor(
             }
     }
 
-    private fun copyLibraries(buildDir: File) {
-        val outputDir = outputFolder.get().asFile.apply { mkdirs() }
+    private fun copyLibraries(buildDir: File, outputDir: File) {
+        outputDir.mkdirs()
         val libraries = buildDir.walkTopDown()
             .filter { file ->
                 file.isFile &&

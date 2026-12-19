@@ -189,6 +189,52 @@ internal object ToolchainSupport {
         }
     }
 
+    /** Host CPU architecture as `x86_64` / `aarch64`, from `os.arch`. */
+    fun hostArch(): String = normalizeArch(System.getProperty("os.arch", "x86_64"))
+
+    /** One parsed `jni.targets` entry: normalised OS + arch. */
+    data class Target(val os: String, val arch: String) {
+        /** Directory / build-dir name, e.g. `macos-aarch64`. */
+        val id: String get() = "$os-$arch"
+    }
+
+    /**
+     * Parses `jni.targets` entries (`"os"` or `"os:arch"`) into
+     * normalised [Target]s, de-duplicated in declaration order.
+     * Entries without an arch use [defaultArch]. Malformed entries
+     * and unknown OS names fail with a clear message instead of
+     * silently building the wrong thing.
+     */
+    fun parseTargets(entries: List<String>, defaultArch: String): List<Target> {
+        val parsed = mutableListOf<Target>()
+        for (raw in entries) {
+            val entry = raw.trim()
+            if (entry.isEmpty()) continue
+            val parts = entry.split(":")
+            if (parts.size > 2 || parts.any { it.isBlank() }) {
+                throw GradleException(
+                    "[org.kmp.jni] Invalid jni.targets entry '$raw'; " +
+                        "expected \"os\" or \"os:arch\" " +
+                        "(e.g. \"windows\", \"macos:aarch64\")."
+                )
+            }
+            val os = normalizeOs(parts[0].trim())
+            if (os !in listOf("windows", "linux", "macos")) {
+                throw GradleException(
+                    "[org.kmp.jni] Invalid jni.targets entry '$raw': " +
+                        "unsupported OS '${parts[0].trim()}'; " +
+                        "supported: windows, linux, macos."
+                )
+            }
+            val arch = normalizeArch(
+                if (parts.size == 2) parts[1].trim() else defaultArch
+            )
+            val target = Target(os, arch)
+            if (target !in parsed) parsed += target
+        }
+        return parsed
+    }
+
     /** Minimum macOS version for [targetArch] (arm64 needs 11.0+). */
     fun macosDeploymentTarget(targetArch: String): String =
         if (normalizeArch(targetArch) == "aarch64") "11.0" else "10.13"

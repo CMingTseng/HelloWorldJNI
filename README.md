@@ -41,8 +41,8 @@ app 裡的 plugin version，即可不發布直接驗證。
 
 ## 在自己的專案使用（JitPack）
 
-先打一個 tag（例如 `0.0.L`）推上 GitHub，JitPack 會自動建置並分發。
-目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`……（不用數字版號）；
+先打一個 tag（例如 `0.0.M`）推上 GitHub，JitPack 會自動建置並分發。
+目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`、`0.0.M`……（不用數字版號）；
 tag 名稱即 JitPack 版號。全部驗通後再改正式版號。
 使用端在 `settings.gradle.kts` 加入 JitPack repo，並把 plugin id 對應到
 JitPack 座標：
@@ -69,7 +69,7 @@ pluginManagement {
 // build.gradle.kts
 plugins {
     application
-    id("org.kmp.jni") version "0.0.L"
+    id("org.kmp.jni") version "0.0.M"
 }
 
 jni {
@@ -80,6 +80,7 @@ jni {
     // targetOs 預設自動偵測 host；跨編譯時指定：
     // targetOs.set("linux")        // "windows" | "linux" | "macos"
     // targetArch.set("aarch64")    // macos 可選 x86_64 / aarch64 (arm64)，其餘 x86_64
+    // targets.set(listOf("windows", "linux", "macos:aarch64"))  // 多平台同時產出，見下方
     // appleSdkPath.set(file("/path/to/MacOSX.sdk"))  // 可選，見下方 macOS cross 說明
     jdkVersion.set("17")
     // jdkUrls 可覆寫各 OS 的 JDK 下載 URL（預設依 jdkVersion 產生 Temurin URL）
@@ -95,7 +96,7 @@ jni {
 buildscript {
     repositories { maven { url = uri("https://jitpack.io") } }
     dependencies {
-        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.L")
+        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.M")
     }
 }
 apply(plugin = "org.kmp.jni")
@@ -189,6 +190,35 @@ jni {
 餵 Xcode.xip 產生 Darwin SDK，或在 Mac 上從 Xcode.app 複製
 `MacOSX.sdk` 出來，再指抽好的目錄。
 
+## 多平台同時產出（`targets`）
+
+一次 `buildNativeLib` 同時產出多個平台：
+
+```kotlin
+jni {
+    // 每個元素 "os" 或 "os:arch"；沒寫 arch 的用 targetArch
+    // macOS 新機是 aarch64、舊 Intel 機是 x86_64，兩個都可以列
+    targets.set(listOf("windows", "linux", "macos:aarch64", "macos:x86_64"))
+}
+```
+
+或用 Gradle property（CI 就是這樣跑的）：
+
+```bash
+./gradlew :app:buildNativeLib -Pjni.targets=windows,linux,macos:aarch64
+```
+
+產物分目錄放，避免同名覆寫：`native/windows-x86_64/HelloWorld.dll`、
+`native/linux-x86_64/libHelloWorld.so`、
+`native/macos-aarch64/libHelloWorld.dylib`。沒設 `targets` 時行為不變：
+單一 `targetOs`/`targetArch`，產物平放 `outputFolder`。多平台模式下
+`run`/`test` 的 `java.library.path` 會指向 host 平台對應的子目錄。
+
+**macOS 跳過規則**：多平台模式下若沒設 `appleSdkPath`，macOS 項目會
+被跳過——印出警告說明沒設 SDK、其餘平台繼續產出、build 不失敗。
+要把 macOS 納入多平台產出就設 `appleSdkPath`（見上）；只編 macOS
+則用單一 `targetOs=macos`，那條路不需 SDK、走 Zig stub，行為不變。
+
 相容性：以 Gradle 8.13 為基準撰寫，避開 `org.gradle.internal.*`、
 `project.exec/copy` 與第三方下載依賴，task 使用注入的
 `ExecOperations` / `FileSystemOperations` / `ArchiveOperations` 與
@@ -211,7 +241,7 @@ plugin 偵測到
 // android-app/build.gradle.kts
 plugins {
     // org.kmp.jni 必須在 Android plugin 之前
-    id("org.kmp.jni") version "0.0.L"
+    id("org.kmp.jni") version "0.0.M"
     alias(libs.plugins.android.application)
 }
 
@@ -248,7 +278,7 @@ CMakeLists 在 Android 下走 `ANDROID` 分支：`jni.h` 來自 NDK sysroot，
 
 ## 發布（維護者）
 
-1. 推上 GitHub 後打 tag，例如 `git tag 0.0.L && git push origin 0.0.L`。
+1. 推上 GitHub 後打 tag，例如 `git tag 0.0.M && git push origin 0.0.M`。
 2. JitPack 依 `jitpack.yml` 用 JDK 17 跑
    `./gradlew -p jni-gradle-plugin publishToMavenLocal`，
    之後消費者即可用上面的座標引用該 tag。
