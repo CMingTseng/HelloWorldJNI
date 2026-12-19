@@ -2,7 +2,11 @@ name: Build
 
 on:
   push:
+    branches:
+      - master
   pull_request:
+    branches:
+      - master
   workflow_dispatch:
 
 # Every Gradle step goes through .github/scripts/run-gradle.{sh,ps1}:
