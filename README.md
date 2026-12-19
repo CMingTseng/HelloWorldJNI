@@ -41,8 +41,8 @@ app 裡的 plugin version，即可不發布直接驗證。
 
 ## 在自己的專案使用（JitPack）
 
-先打一個 tag（例如 `0.0.J`）推上 GitHub，JitPack 會自動建置並分發。
-目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`……（不用數字版號）；
+先打一個 tag（例如 `0.0.K`）推上 GitHub，JitPack 會自動建置並分發。
+目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`……（不用數字版號）；
 tag 名稱即 JitPack 版號。全部驗通後再改正式版號。
 使用端在 `settings.gradle.kts` 加入 JitPack repo，並把 plugin id 對應到
 JitPack 座標：
@@ -69,7 +69,7 @@ pluginManagement {
 // build.gradle.kts
 plugins {
     application
-    id("org.kmp.jni") version "0.0.J"
+    id("org.kmp.jni") version "0.0.K"
 }
 
 jni {
@@ -79,6 +79,8 @@ jni {
     outputFolder.set(layout.projectDirectory.dir("native"))
     // targetOs 預設自動偵測 host；跨編譯時指定：
     // targetOs.set("linux")        // "windows" | "linux" | "macos"
+    // targetArch.set("aarch64")    // macos 可選 x86_64 / aarch64 (arm64)，其餘 x86_64
+    // appleSdkPath.set(file("/path/to/MacOSX.sdk"))  // 可選，見下方 macOS cross 說明
     jdkVersion.set("17")
     // jdkUrls 可覆寫各 OS 的 JDK 下載 URL（預設依 jdkVersion 產生 Temurin URL）
     // jdkUrls.put("linux", "https://...")
@@ -93,7 +95,7 @@ jni {
 buildscript {
     repositories { maven { url = uri("https://jitpack.io") } }
     dependencies {
-        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.J")
+        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.K")
     }
 }
 apply(plugin = "org.kmp.jni")
@@ -125,9 +127,9 @@ toolchain `.cmake` 檔已打包在 plugin jar 內，執行期自動抽到
 
 | host \ target | windows | linux | macos |
 | --- | --- | --- | --- |
-| **windows** | Zig+Ninja（toolchain 檔）或 MinGW | Zig+Ninja（toolchain 檔） | Zig+Ninja |
+| **windows** | Zig+Ninja（toolchain 檔）或 MinGW | Zig+Ninja（toolchain 檔） | Zig+Ninja（toolchain 檔，x86_64/aarch64） |
 | **macos** | Zig+Ninja 或 MinGW-w64 cross | Zig+Ninja 或 GNU/musl cross | clang（原生） |
-| **linux** | Zig+Ninja 或 MinGW-w64 cross | 系統 gcc/clang（有 Zig 且 `forceZig` 時用 Zig） | Zig+Ninja |
+| **linux** | Zig+Ninja 或 MinGW-w64 cross | 系統 gcc/clang（有 Zig 且 `forceZig` 時用 Zig） | Zig+Ninja（toolchain 檔，x86_64/aarch64） |
 
 需求：
 
@@ -136,6 +138,56 @@ toolchain `.cmake` 檔已打包在 plugin jar 內，執行期自動抽到
 - 跨編譯或 Windows 原生走 Zig 路線時：[Zig](https://ziglang.org/download/)
   （放 `PATH` 或設 `ZIG_HOME`）+ Ninja
 - MinGW 路線：MinGW-w64（設 `MinGW_HOME` 或放 `PATH`）
+
+## macOS cross 編譯（Windows/Linux → .dylib）
+
+在 Windows 或 Linux 上編給 Mac 用的 `.dylib`，不需要 Mac、也不需要
+Xcode：
+
+```kotlin
+jni {
+    targetOs.set("macos")
+    targetArch.set("aarch64")   // Apple Silicon；Intel Mac 用 "x86_64"
+}
+```
+
+或不改 build script，用 Gradle property 覆寫（`jni { }` 明寫的值優先）：
+
+```bash
+./gradlew :app:buildNativeLib -Pjni.targetOs=macos -Pjni.targetArch=aarch64
+```
+
+走 Zig + Ninja + bundled `toolchain-macos.cmake`
+（`CMAKE_SYSTEM_NAME=Darwin`，產物為 `.dylib`）。注意 cross 時不能跑
+`:app:run`（host JVM 載入不了 `.dylib`），只能 `buildNativeLib`，
+產物複製到 Mac 上再由 JVM 載入。CI 的 `linux-cross-macos`
+（aarch64 + x86_64）與 `windows-cross-macos`（aarch64）job 會驗證
+產物是正確架構的 Mach-O dylib。
+
+### Apple SDK 路徑（`appleSdkPath`，可選）
+
+預設不設定時，Zig 用自帶的 libSystem stub 編譯，純 JNI C++ 沒問題，
+但**不能用 Apple framework**（Cocoa、Metal 等的 header 不在 stub 裡）。
+需要真 SDK 時自己提供路徑——SDK 無法自動下載，Xcode.xip 要 Apple ID
+登入 Apple 開發者網站才能取得：
+
+```kotlin
+jni {
+    targetOs.set("macos")
+    targetArch.set("aarch64")
+    // 以下形狀都可以：MacOSX*.sdk 目錄本身、含 MacOSX*.sdk 的目錄、
+    // Xcode.app 或 Xcode.app/Contents/Developer、
+    // xtool 的 darwin.artifactbundle
+    appleSdkPath.set(file("/path/to/MacOSX.sdk"))
+}
+```
+
+也可以用 `-Pjni.appleSdkPath=/path/to/sdk`。解析出的 sysroot 會以
+`CMAKE_OSX_SYSROOT` 傳給 CMake。**不要直接指 `.xip` 檔**：plugin
+不會解它，會報錯要求先抽好——在 Linux/WSL 用
+[xtool](https://github.com/xtool-org/xtool) 的 `xtool sdk install`
+餵 Xcode.xip 產生 Darwin SDK，或在 Mac 上從 Xcode.app 複製
+`MacOSX.sdk` 出來，再指抽好的目錄。
 
 相容性：以 Gradle 8.13 為基準撰寫，避開 `org.gradle.internal.*`、
 `project.exec/copy` 與第三方下載依賴，task 使用注入的
@@ -159,7 +211,7 @@ plugin 偵測到
 // android-app/build.gradle.kts
 plugins {
     // org.kmp.jni 必須在 Android plugin 之前
-    id("org.kmp.jni") version "0.0.J"
+    id("org.kmp.jni") version "0.0.K"
     alias(libs.plugins.android.application)
 }
 
@@ -196,7 +248,7 @@ CMakeLists 在 Android 下走 `ANDROID` 分支：`jni.h` 來自 NDK sysroot，
 
 ## 發布（維護者）
 
-1. 推上 GitHub 後打 tag，例如 `git tag 0.0.J && git push origin 0.0.J`。
+1. 推上 GitHub 後打 tag，例如 `git tag 0.0.K && git push origin 0.0.K`。
 2. JitPack 依 `jitpack.yml` 用 JDK 17 跑
    `./gradlew -p jni-gradle-plugin publishToMavenLocal`，
    之後消費者即可用上面的座標引用該 tag。

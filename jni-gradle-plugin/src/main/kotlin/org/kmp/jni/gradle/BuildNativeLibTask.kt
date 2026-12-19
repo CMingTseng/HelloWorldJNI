@@ -7,6 +7,7 @@ import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -54,6 +55,18 @@ abstract class BuildNativeLibTask @Inject constructor(
     abstract val targetOs: Property<String>
 
     @get:Input
+    abstract val targetArch: Property<String>
+
+    /**
+     * Optional user-supplied Apple SDK path (`jni.appleSdkPath`), as a
+     * plain path string so the (huge) SDK directory is not hashed as
+     * a task input. Resolved to a MacOSX sysroot at execution time.
+     */
+    @get:Input
+    @get:Optional
+    abstract val appleSdkPath: Property<String>
+
+    @get:Input
     abstract val forceZig: Property<Boolean>
 
     /** Downloaded target JDK `include/` directory (output of the download task). */
@@ -83,6 +96,21 @@ abstract class BuildNativeLibTask @Inject constructor(
     fun buildNativeLib() {
         val host = ToolchainSupport.hostOs()
         val target = ToolchainSupport.normalizeOs(targetOs.get())
+        val arch = ToolchainSupport.normalizeArch(targetArch.get())
+        if (target == "macos") {
+            if (arch !in listOf("x86_64", "aarch64")) {
+                throw GradleException(
+                    "[buildNativeLib] Unsupported jni.targetArch '$arch' for macos; " +
+                        "supported: x86_64, aarch64 (arm64)."
+                )
+            }
+        } else if (arch != "x86_64") {
+            throw GradleException(
+                "[buildNativeLib] jni.targetArch '$arch' is only supported for " +
+                    "macos targets; $target is currently x86_64-only."
+            )
+        }
+        val appleSdkRoot = resolveAppleSdkRoot(target)
         val sourceDir = cmakeFolder.get().asFile
         if (!sourceDir.isDirectory) {
             throw GradleException(
@@ -97,12 +125,15 @@ abstract class BuildNativeLibTask @Inject constructor(
         }
 
         val cmake = ToolchainSupport.findCMake()?.absolutePath ?: "cmake"
-        logger.lifecycle("[buildNativeLib] Host=$host target=$target cmake=$cmake")
+        logger.lifecycle(
+            "[buildNativeLib] Host=$host target=$target arch=$arch cmake=$cmake" +
+                (appleSdkRoot?.let { " appleSdk=${it.absolutePath}" } ?: "")
+        )
 
         val includeDir = resolveJniIncludeDir()
         val mdIncludeDir = File(includeDir, ToolchainSupport.jniMdSubDir(target))
 
-        val plan = planFor(host, target)
+        val plan = planFor(host, target, arch, appleSdkRoot)
         logger.lifecycle("[buildNativeLib] ${plan.description} (generator: ${plan.generator})")
 
         val buildDir = cmakeBuildDir.get().asFile.apply { mkdirs() }
@@ -116,7 +147,15 @@ abstract class BuildNativeLibTask @Inject constructor(
         )
         if (target != host || host == "windows") {
             configureArgs += "-DCMAKE_SYSTEM_NAME=${ToolchainSupport.cmakeSystemName(target)}"
-            configureArgs += "-DCMAKE_SYSTEM_PROCESSOR=x86_64"
+            configureArgs += "-DCMAKE_SYSTEM_PROCESSOR=$arch"
+        }
+        if (appleSdkRoot != null) {
+            // Also passed directly (not only via the toolchain file)
+            // so re-configuring an existing build dir with a changed
+            // SDK path updates the cached sysroot.
+            val sysroot = appleSdkRoot.absolutePath.replace("\\", "/")
+            configureArgs += "-DCMAKE_OSX_SYSROOT=$sysroot"
+            configureArgs += "-DEXTERNAL_MACOS_SDK_PATH=$sysroot"
         }
         configureArgs += plan.cmakeArgs
         configureArgs += listOf("-G", plan.generator)
@@ -141,6 +180,22 @@ abstract class BuildNativeLibTask @Inject constructor(
         copyLibraries(buildDir)
     }
 
+    /**
+     * Resolves `jni.appleSdkPath` to a MacOSX sysroot for macos
+     * targets. Returns null when unset (Zig libSystem stub route);
+     * warns and ignores it for non-macOS targets.
+     */
+    private fun resolveAppleSdkRoot(target: String): File? {
+        val raw = appleSdkPath.orNull?.takeIf { it.isNotBlank() } ?: return null
+        if (target != "macos") {
+            logger.warn(
+                "[buildNativeLib] jni.appleSdkPath is set but target is $target; ignoring it."
+            )
+            return null
+        }
+        return ToolchainSupport.resolveMacOsSdkRoot(File(raw))
+    }
+
     private fun resolveJniIncludeDir(): File {
         val downloaded = jdkIncludeDir.get().asFile
         if (File(downloaded, "jni.h").isFile) return downloaded
@@ -162,7 +217,7 @@ abstract class BuildNativeLibTask @Inject constructor(
     // Host x target planning
     // ------------------------------------------------------------------
 
-    private fun planFor(host: String, target: String): Plan {
+    private fun planFor(host: String, target: String, arch: String, appleSdkRoot: File?): Plan {
         val zig = ToolchainSupport.findZig()
         val zigWorks = zig != null &&
             ToolchainSupport.commandWorks(execOperations, zig.absolutePath, "version")
@@ -188,7 +243,7 @@ abstract class BuildNativeLibTask @Inject constructor(
         }
 
         fun zigDirect(): Plan {
-            val triple = ToolchainSupport.zigTargetTriple(target)
+            val triple = ToolchainSupport.zigTargetTriple(target, arch)
             val zigPath = zig!!.absolutePath.replace("\\", "/")
             return Plan(
                 generator = "Ninja",
@@ -199,6 +254,43 @@ abstract class BuildNativeLibTask @Inject constructor(
                     "-DCMAKE_CXX_COMPILER_TARGET=$triple",
                 ),
                 description = "Zig cc/c++ -target $triple",
+            )
+        }
+
+        /**
+         * Windows/Linux -> macOS cross-compile. Goes through the
+         * bundled toolchain-macos.cmake so CMake sees
+         * CMAKE_SYSTEM_NAME=Darwin (hence the .dylib suffix and
+         * Darwin platform rules) instead of guessing from the host;
+         * zig cc/c++ plus the compiler target triple pick the arch.
+         * With an Apple SDK sysroot the toolchain also restricts
+         * find_* to the SDK; without one, Zig's bundled libSystem
+         * stubs are used (plain JNI only, no Apple frameworks).
+         * CMAKE_OSX_ARCHITECTURES is deliberately not set: CMake
+         * would add `-arch <arch>` on top of the zig target triple.
+         */
+        fun zigMacosCross(): Plan {
+            val toolchainFile = resolveToolchainFile("toolchain-macos.cmake")
+            val triple = ToolchainSupport.zigTargetTriple("macos", arch)
+            val zigPath = zig!!.absolutePath.replace("\\", "/")
+            val args = mutableListOf(
+                "-DCMAKE_TOOLCHAIN_FILE=${toolchainFile.absolutePath.replace("\\", "/")}",
+                "-DCMAKE_C_COMPILER=$zigPath;cc",
+                "-DCMAKE_CXX_COMPILER=$zigPath;c++",
+                "-DCMAKE_C_COMPILER_TARGET=$triple",
+                "-DCMAKE_CXX_COMPILER_TARGET=$triple",
+                "-DEXTERNAL_SYSTEM_PROCESSOR=$arch",
+            )
+            if (appleSdkRoot != null) {
+                args += "-DEXTERNAL_MACOS_SDK_PATH=" +
+                    appleSdkRoot.absolutePath.replace("\\", "/")
+            }
+            return Plan(
+                generator = "Ninja",
+                cmakeArgs = args,
+                description = "Zig cc/c++ -target $triple via toolchain-macos.cmake" +
+                    (appleSdkRoot?.let { " (Apple SDK sysroot: ${it.absolutePath})" }
+                        ?: " (Zig libSystem stubs, no Apple SDK)"),
             )
         }
 
@@ -274,7 +366,7 @@ abstract class BuildNativeLibTask @Inject constructor(
                     noCompiler()
                 }
                 // Original script left this branch empty; Zig fills it.
-                "macos" -> if (zigReady) zigDirect() else noCompiler()
+                "macos" -> if (zigReady) zigMacosCross() else noCompiler()
                 else -> noCompiler()
             }
 
@@ -315,7 +407,7 @@ abstract class BuildNativeLibTask @Inject constructor(
                     zigReady && forceZig.get() -> zigDirect()
                     else -> mingwCross() ?: if (zigReady) zigDirect() else noCompiler()
                 }
-                "macos" -> if (zigReady) zigDirect() else noCompiler()
+                "macos" -> if (zigReady) zigMacosCross() else noCompiler()
                 else -> noCompiler()
             }
 

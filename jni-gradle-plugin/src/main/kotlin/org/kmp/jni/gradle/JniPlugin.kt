@@ -55,7 +55,22 @@ class JniPlugin : Plugin<Project> {
         extension.outputFolder.convention(
             project.layout.projectDirectory.dir("native")
         )
-        extension.targetOs.convention(ToolchainSupport.hostOs())
+        // Gradle properties (-Pjni.targetOs=macos etc.) act as
+        // conventions so CI / command-line cross-compiles do not
+        // need build-script edits; an explicit jni { } value wins.
+        extension.targetOs.convention(
+            project.findProperty("jni.targetOs")?.toString()
+                ?: ToolchainSupport.hostOs()
+        )
+        extension.targetArch.convention(
+            project.findProperty("jni.targetArch")?.toString() ?: "x86_64"
+        )
+        project.findProperty("jni.appleSdkPath")?.toString()
+            ?.takeIf { it.isNotBlank() }?.let { sdkPath ->
+                val sdkDir = project.objects.directoryProperty()
+                sdkDir.set(File(sdkPath))
+                extension.appleSdkPath.convention(sdkDir)
+            }
         extension.jdkVersion.convention("17")
         extension.jdkUrls.convention(emptyMap())
         extension.forceZig.convention(true)
@@ -136,6 +151,10 @@ class JniPlugin : Plugin<Project> {
                     task.cmakeFolder.convention(extension.cmakeFolder)
                     task.buildType.convention(extension.buildType)
                     task.targetOs.convention(extension.targetOs)
+                    task.targetArch.convention(extension.targetArch)
+                    task.appleSdkPath.convention(
+                        extension.appleSdkPath.map { dir -> dir.asFile.absolutePath }
+                    )
                     task.forceZig.convention(extension.forceZig)
                     task.jdkIncludeDir.convention(
                         downloadTask.flatMap { download ->
@@ -148,8 +167,11 @@ class JniPlugin : Plugin<Project> {
                     )
                     task.cmakeBuildDir.convention(
                         project.layout.buildDirectory.dir(
-                            extension.targetOs.map { target ->
-                                ".cxx/${ToolchainSupport.normalizeOs(target)}"
+                            extension.targetOs.flatMap { target ->
+                                extension.targetArch.map { arch ->
+                                    ".cxx/${ToolchainSupport.normalizeOs(target)}" +
+                                        "-${ToolchainSupport.normalizeArch(arch)}"
+                                }
                             }
                         )
                     )

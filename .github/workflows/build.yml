@@ -136,3 +136,100 @@ jobs:
           name: gradle-logs-android
           path: "*.log"
           if-no-files-found: ignore
+
+  # macOS cross-compile from Linux: buildNativeLib with
+  # targetOs=macos for both architectures, verify the product is a
+  # Mach-O .dylib of the requested arch. :app:run cannot run here
+  # (the Linux JVM cannot load a .dylib), so build only.
+  # Uses the in-repo plugin via includeBuild (see
+  # .github/scripts/use-local-jni-plugin.py): the examples pin the
+  # last published JitPack version, which may predate the cross
+  # support being verified here.
+  linux-cross-macos:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Use in-repo plugin
+        run: python3 .github/scripts/use-local-jni-plugin.py
+      - name: Cross-build macOS dylib (${{ matrix.arch }})
+        run: >-
+          bash .github/scripts/run-gradle.sh gradle-cross-macos.log
+          :app:buildNativeLib -Pjni.targetOs=macos
+          -Pjni.targetArch=${{ matrix.arch }}
+      - name: Verify Mach-O dylib architecture
+        run: |
+          DYLIB=app/native/libHelloWorld.dylib
+          ls -l "$DYLIB"
+          file "$DYLIB"
+          file "$DYLIB" | grep -q "Mach-O"
+          EXPECTED="${{ matrix.arch }}"
+          if [ "$EXPECTED" = "aarch64" ]; then EXPECTED="arm64"; fi
+          file "$DYLIB" | grep -q "$EXPECTED"
+          echo "Mach-O dylib architecture OK: $EXPECTED"
+      - name: Upload Gradle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-logs-linux-cross-macos-${{ matrix.arch }}
+          path: "*.log"
+          if-no-files-found: ignore
+
+  # macOS cross-compile from Windows (aarch64 / Apple Silicon):
+  # same as above; Mach-O magic + CPU type are checked from the
+  # file header because `file` is not available on the runner.
+  windows-cross-macos:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Install Ninja
+        run: choco install ninja -y
+      - name: Use in-repo plugin
+        run: python .github/scripts/use-local-jni-plugin.py
+      - name: Cross-build macOS dylib (aarch64)
+        shell: pwsh
+        run: >-
+          .github\scripts\run-gradle.ps1 gradle-cross-macos.log
+          :app:buildNativeLib -Pjni.targetOs=macos
+          -Pjni.targetArch=aarch64
+      - name: Verify Mach-O dylib header (arm64)
+        shell: pwsh
+        run: |
+          $dylib = "app/native/libHelloWorld.dylib"
+          Get-Item $dylib | Format-List Name, Length
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $dylib))
+          # Mach-O 64-bit magic, little-endian file order: CF FA ED FE
+          $magic = ($bytes[0..3] | ForEach-Object { $_.ToString("X2") }) -join " "
+          Write-Host "Magic: $magic"
+          if ($magic -ne "CF FA ED FE") { throw "Not a Mach-O 64-bit file: $magic" }
+          # CPU type at offset 4 (little-endian): arm64 = 0x0100000C
+          $cpu = [System.BitConverter]::ToUInt32($bytes, 4)
+          Write-Host ("CPU type: 0x{0:X8}" -f $cpu)
+          if ($cpu -ne 0x0100000C) { throw "Expected arm64 CPU type 0x0100000C" }
+          Write-Host "Mach-O arm64 dylib OK"
+      - name: Upload Gradle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-logs-windows-cross-macos
+          path: "*.log"
+          if-no-files-found: ignore

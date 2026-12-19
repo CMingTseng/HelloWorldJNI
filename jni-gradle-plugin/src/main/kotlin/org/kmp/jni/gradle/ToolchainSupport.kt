@@ -1,6 +1,7 @@
 package org.kmp.jni.gradle
 
 import org.gradle.api.Action
+import org.gradle.api.GradleException
 import org.gradle.process.ExecOperations
 import org.gradle.process.ExecSpec
 import java.io.ByteArrayOutputStream
@@ -162,10 +163,107 @@ internal object ToolchainSupport {
         else -> "Linux"
     }
 
-    /** Zig `-target` triple for [targetOs] (x86_64, as in the original script). */
-    fun zigTargetTriple(targetOs: String): String = when (targetOs) {
-        "windows" -> "x86_64-windows-gnu"
-        "macos" -> "x86_64-macos-gnu"
-        else -> "x86_64-linux-gnu"
+    /** Normalises an architecture name (`arm64` -> `aarch64`). */
+    fun normalizeArch(raw: String): String = when (raw.lowercase().trim()) {
+        "arm64", "aarch64" -> "aarch64"
+        "x86_64", "amd64", "x64" -> "x86_64"
+        else -> raw.lowercase().trim()
     }
+
+    /** Zig `-target` triple for [targetOs] + [targetArch]. */
+    fun zigTargetTriple(targetOs: String, targetArch: String = "x86_64"): String {
+        val arch = normalizeArch(targetArch)
+        return when (targetOs) {
+            "windows" -> "$arch-windows-gnu"
+            "macos" -> "$arch-macos-gnu"
+            else -> "$arch-linux-gnu"
+        }
+    }
+
+    /**
+     * Resolves a user-supplied `jni.appleSdkPath` to the macOS SDK
+     * sysroot directory (`MacOSX*.sdk`). Accepted shapes:
+     * - the `MacOSX*.sdk` directory itself;
+     * - a directory directly containing a `MacOSX*.sdk`;
+     * - an `Xcode.app` directory or its `Contents/Developer`;
+     * - an xtool `darwin.artifactbundle` (or any directory containing
+     *   `Developer/Platforms/MacOSX.platform/Developer/SDKs/`).
+     *
+     * An `.xip` file is rejected with extraction instructions: the
+     * SDK cannot be downloaded or reliably unpacked by the plugin
+     * (Xcode.xip requires an Apple ID login to obtain, and unpacking
+     * it needs xar + pbzx tooling that is not available everywhere).
+     */
+    fun resolveMacOsSdkRoot(path: File): File {
+        if (path.name.lowercase().endsWith(".xip")) {
+            throw GradleException(
+                "[buildNativeLib] jni.appleSdkPath points at an Xcode archive " +
+                    "(${path.absolutePath}), which the plugin cannot unpack. " +
+                    "Extract the SDK first -- e.g. `xtool sdk install` with the " +
+                    "Xcode.xip on Linux/WSL, or copy MacOSX.sdk out of Xcode.app " +
+                    "on a Mac -- then point jni.appleSdkPath at the extracted " +
+                    "SDK directory (MacOSX*.sdk, Xcode.app/Contents/Developer, " +
+                    "or the xtool darwin.artifactbundle)."
+            )
+        }
+        if (!path.exists()) {
+            throw GradleException(
+                "[buildNativeLib] jni.appleSdkPath does not exist: ${path.absolutePath}. " +
+                    "Point it at an extracted MacOSX*.sdk directory, " +
+                    "Xcode.app/Contents/Developer, or an xtool darwin.artifactbundle."
+            )
+        }
+        if (!path.isDirectory) {
+            throw GradleException(
+                "[buildNativeLib] jni.appleSdkPath is not a directory: ${path.absolutePath}. " +
+                    "Point it at an extracted MacOSX*.sdk directory, " +
+                    "Xcode.app/Contents/Developer, or an xtool darwin.artifactbundle."
+            )
+        }
+        val candidates = listOf(
+            path,
+            File(path, "Developer/Platforms/MacOSX.platform/Developer/SDKs"),
+            File(path, "Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs"),
+            File(path, "Platforms/MacOSX.platform/Developer/SDKs"),
+            File(path, "SDKs"),
+        )
+        for (candidate in candidates) {
+            val sdk = macOsSdkIn(candidate)
+            if (sdk != null) {
+                if (!File(sdk, "usr/include").isDirectory &&
+                    !File(sdk, "System/Library/Frameworks").isDirectory
+                ) {
+                    throw GradleException(
+                        "[buildNativeLib] Found ${sdk.absolutePath} via jni.appleSdkPath " +
+                            "but it contains neither usr/include nor " +
+                            "System/Library/Frameworks; it does not look like a " +
+                            "complete MacOSX SDK."
+                    )
+                }
+                return sdk
+            }
+        }
+        throw GradleException(
+            "[buildNativeLib] No MacOSX*.sdk found under jni.appleSdkPath " +
+                "(${path.absolutePath}). Accepted shapes: a MacOSX*.sdk directory, " +
+                "a directory containing one, Xcode.app or Xcode.app/Contents/Developer, " +
+                "or an xtool darwin.artifactbundle containing " +
+                "Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX*.sdk."
+        )
+    }
+
+    /** [dir] itself or its newest `MacOSX*.sdk` child, if any. */
+    private fun macOsSdkIn(dir: File): File? {
+        if (!dir.isDirectory) return null
+        if (isMacOsSdkName(dir.name)) return dir
+        val children = dir.listFiles()?.filter {
+            it.isDirectory && isMacOsSdkName(it.name)
+        } ?: return null
+        // Prefer the highest versioned SDK (MacOSX15.2.sdk over
+        // MacOSX.sdk); plain name order does that because '.' < digit.
+        return children.maxByOrNull { it.name }
+    }
+
+    private fun isMacOsSdkName(name: String): Boolean =
+        name.startsWith("MacOSX") && name.endsWith(".sdk")
 }

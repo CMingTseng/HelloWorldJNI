@@ -16,6 +16,8 @@ import org.gradle.api.provider.Property
  *     buildType.set("Release")                                     // cmakeBuildType
  *     outputFolder.set(layout.projectDirectory.dir("native"))      // jniOutputFolder
  *     targetOs.set("linux")                                        // targetOsForJni
+ *     targetArch.set("aarch64")                                    // macOS cross only
+ *     appleSdkPath.set(file("/path/to/MacOSX.sdk"))                // optional, macOS only
  *     jdkVersion.set("17")                                         // targetJdkVersion
  *     jdkUrls.put("linux", "https://...")                          // settingJDKUrls
  *     forceZig.set(true)                                           // isForceUseZig
@@ -43,6 +45,33 @@ abstract class JniExtension {
      * hard-coded `"linux"` with host detection commented out).
      */
     abstract val targetOs: Property<String>
+
+    /**
+     * Target CPU architecture. Default: `x86_64`. For `macos` targets
+     * `aarch64` (alias `arm64`, Apple Silicon) is also supported when
+     * cross-compiling from Windows/Linux with Zig; other targets are
+     * currently x86_64-only. Can be overridden without editing the
+     * build script via `-Pjni.targetArch=aarch64` (an explicit
+     * `jni { }` value wins over the Gradle property).
+     */
+    abstract val targetArch: Property<String>
+
+    /**
+     * Optional path to an extracted Apple (macOS) SDK, used as the
+     * CMake sysroot (`CMAKE_OSX_SYSROOT`) for `macos` targets so the
+     * native code can use real Apple framework headers. The SDK
+     * cannot be downloaded automatically (Xcode.xip requires an
+     * Apple ID login), so the user supplies the path. Accepted
+     * shapes: a `MacOSX*.sdk` directory itself, a directory
+     * containing one, an `Xcode.app` / `Contents/Developer`
+     * directory, or an xtool `darwin.artifactbundle` directory.
+     * Pointing this at an `.xip` file fails with instructions to
+     * extract it first. When unset (the default), macOS
+     * cross-compiles use Zig's bundled libSystem stubs, which is
+     * enough for plain JNI C++ but cannot use Apple frameworks.
+     * Can also be set via `-Pjni.appleSdkPath=/path/to/sdk`.
+     */
+    abstract val appleSdkPath: DirectoryProperty
 
     /**
      * JDK version whose headers (`jni.h` / `jni_md.h`) are downloaded for
