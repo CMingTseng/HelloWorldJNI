@@ -4,7 +4,7 @@ plugins {
     // JNI native build logic lives in the jni-gradle-plugin module,
     // consumed here from JitPack (see settings.gradle.kts
     // resolutionStrategy) at the published test version.
-    id("org.kmp.jni") version "0.0.L"
+    id("org.kmp.jni") version "0.0.M"
 }
 
 application {

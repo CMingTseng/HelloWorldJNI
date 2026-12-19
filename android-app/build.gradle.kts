@@ -6,7 +6,7 @@ plugins {
     // IMPORTANT: org.kmp.jni must be applied BEFORE the Android
     // plugin, so its afterEvaluate correction runs before AGP locks
     // its DSL (AgpDslLockedException).
-    id("org.kmp.jni") version "0.0.L"
+    id("org.kmp.jni") version "0.0.M"
     alias(libs.plugins.android.application)
 }
 
