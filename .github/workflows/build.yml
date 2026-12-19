@@ -209,8 +209,8 @@ jobs:
         shell: pwsh
         run: >-
           .github\scripts\run-gradle.ps1 gradle-cross-macos.log
-          :app:buildNativeLib -Pjni.targetOs=macos
-          -Pjni.targetArch=aarch64
+          :app:buildNativeLib "-Pjni.targetOs=macos"
+          "-Pjni.targetArch=aarch64"
       - name: Verify Mach-O dylib header (arm64)
         shell: pwsh
         run: |

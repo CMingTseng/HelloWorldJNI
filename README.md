@@ -41,8 +41,8 @@ app 裡的 plugin version，即可不發布直接驗證。
 
 ## 在自己的專案使用（JitPack）
 
-先打一個 tag（例如 `0.0.K`）推上 GitHub，JitPack 會自動建置並分發。
-目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`……（不用數字版號）；
+先打一個 tag（例如 `0.0.L`）推上 GitHub，JitPack 會自動建置並分發。
+目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`……（不用數字版號）；
 tag 名稱即 JitPack 版號。全部驗通後再改正式版號。
 使用端在 `settings.gradle.kts` 加入 JitPack repo，並把 plugin id 對應到
 JitPack 座標：
@@ -69,7 +69,7 @@ pluginManagement {
 // build.gradle.kts
 plugins {
     application
-    id("org.kmp.jni") version "0.0.K"
+    id("org.kmp.jni") version "0.0.L"
 }
 
 jni {
@@ -95,7 +95,7 @@ jni {
 buildscript {
     repositories { maven { url = uri("https://jitpack.io") } }
     dependencies {
-        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.K")
+        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.L")
     }
 }
 apply(plugin = "org.kmp.jni")
@@ -211,7 +211,7 @@ plugin 偵測到
 // android-app/build.gradle.kts
 plugins {
     // org.kmp.jni 必須在 Android plugin 之前
-    id("org.kmp.jni") version "0.0.K"
+    id("org.kmp.jni") version "0.0.L"
     alias(libs.plugins.android.application)
 }
 
@@ -248,7 +248,7 @@ CMakeLists 在 Android 下走 `ANDROID` 分支：`jni.h` 來自 NDK sysroot，
 
 ## 發布（維護者）
 
-1. 推上 GitHub 後打 tag，例如 `git tag 0.0.K && git push origin 0.0.K`。
+1. 推上 GitHub 後打 tag，例如 `git tag 0.0.L && git push origin 0.0.L`。
 2. JitPack 依 `jitpack.yml` 用 JDK 17 跑
    `./gradlew -p jni-gradle-plugin publishToMavenLocal`，
    之後消費者即可用上面的座標引用該 tag。

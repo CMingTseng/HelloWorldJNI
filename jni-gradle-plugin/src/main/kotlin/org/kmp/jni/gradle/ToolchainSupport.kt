@@ -170,15 +170,28 @@ internal object ToolchainSupport {
         else -> raw.lowercase().trim()
     }
 
-    /** Zig `-target` triple for [targetOs] + [targetArch]. */
+    /**
+     * Zig `-target` triple for [targetOs] + [targetArch].
+     *
+     * macOS uses the `-none` ABI with a pinned deployment-target
+     * version: zig ships no libc for the `-gnu` ABI on macOS
+     * (`unable to find or provide libc for target
+     * 'x86_64-macos...-gnu'`), and an unpinned version lets CMake
+     * widen the target to a version range zig cannot satisfy
+     * either. The pinned versions match [macosDeploymentTarget].
+     */
     fun zigTargetTriple(targetOs: String, targetArch: String = "x86_64"): String {
         val arch = normalizeArch(targetArch)
         return when (targetOs) {
             "windows" -> "$arch-windows-gnu"
-            "macos" -> "$arch-macos-gnu"
+            "macos" -> "$arch-macos.${macosDeploymentTarget(arch)}-none"
             else -> "$arch-linux-gnu"
         }
     }
+
+    /** Minimum macOS version for [targetArch] (arm64 needs 11.0+). */
+    fun macosDeploymentTarget(targetArch: String): String =
+        if (normalizeArch(targetArch) == "aarch64") "11.0" else "10.13"
 
     /**
      * Resolves a user-supplied `jni.appleSdkPath` to the macOS SDK

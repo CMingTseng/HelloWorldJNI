@@ -280,6 +280,11 @@ abstract class BuildNativeLibTask @Inject constructor(
                 "-DCMAKE_C_COMPILER_TARGET=$triple",
                 "-DCMAKE_CXX_COMPILER_TARGET=$triple",
                 "-DEXTERNAL_SYSTEM_PROCESSOR=$arch",
+                // Pin the deployment target to the version baked
+                // into the zig triple; otherwise CMake defaults
+                // can widen it to a range zig has no libc for.
+                "-DCMAKE_OSX_DEPLOYMENT_TARGET=" +
+                    ToolchainSupport.macosDeploymentTarget(arch),
             )
             if (appleSdkRoot != null) {
                 args += "-DEXTERNAL_MACOS_SDK_PATH=" +
