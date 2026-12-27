@@ -17,6 +17,23 @@ import java.io.File
  */
 internal object ToolchainSupport {
 
+    /**
+     * Built-in snapshot of Adoptium Temurin releases, scanned
+     * 2026-12-27 from https://api.adoptium.net/v3/info/available_releases
+     * (available_releases / available_lts_releases / most_recent_lts).
+     *
+     * This is a floor, not a gate: a main version outside this list is
+     * still attempted (a newer JDK may have shipped since the scan),
+     * and error guidance refreshes the list live when online. The LTS
+     * entries double as rollback targets when a requested version
+     * cannot be fetched. Refresh the snapshot when bumping the plugin.
+     */
+    val JDK_SNAPSHOT_DATE = "2026-12-27"
+    val JDK_AVAILABLE_MAIN_VERSIONS =
+        listOf(8, 11, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27)
+    val JDK_LTS_MAIN_VERSIONS = listOf(8, 11, 17, 21, 25)
+    val JDK_MOST_RECENT_LTS = 25
+
     /** Normalises an OS name to `windows`, `linux` or `macos`. */
     fun normalizeOs(raw: String): String {
         val os = raw.lowercase()

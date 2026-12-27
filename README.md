@@ -41,8 +41,8 @@ app 裡的 plugin version，即可不發布直接驗證。
 
 ## 在自己的專案使用（JitPack）
 
-先打一個 tag（例如 `0.0.P`）推上 GitHub，JitPack 會自動建置並分發。
-目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`、`0.0.M`、`0.0.N`、`0.0.O`、`0.0.P`……（不用數字版號）；
+先打一個 tag（例如 `0.0.Q`）推上 GitHub，JitPack 會自動建置並分發。
+目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`、`0.0.M`、`0.0.N`、`0.0.O`、`0.0.P`、`0.0.Q`……（不用數字版號）；
 tag 名稱即 JitPack 版號。全部驗通後再改正式版號。
 使用端在 `settings.gradle.kts` 加入 JitPack repo，並把 plugin id 對應到
 JitPack 座標：
@@ -69,7 +69,7 @@ pluginManagement {
 // build.gradle.kts
 plugins {
     application
-    id("org.kmp.jni") version "0.0.P"
+    id("org.kmp.jni") version "0.0.Q"
 }
 
 jni {
@@ -101,7 +101,7 @@ jni {
 buildscript {
     repositories { maven { url = uri("https://jitpack.io") } }
     dependencies {
-        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.P")
+        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.Q")
     }
 }
 apply(plugin = "org.kmp.jni")
@@ -246,7 +246,7 @@ plugin 偵測到
 // android-app/build.gradle.kts
 plugins {
     // org.kmp.jni 必須在 Android plugin 之前
-    id("org.kmp.jni") version "0.0.P"
+    id("org.kmp.jni") version "0.0.Q"
     alias(libs.plugins.android.application)
 }
 
@@ -286,8 +286,23 @@ plugin 會先下載目標 JDK header、建置 native lib，再執行：
 # 換目標 JDK header 版本（17 / 21 / 25 / 27 皆可）
 ./gradlew :app:run -Pjni.jdkVersion=21
 
-`jni.jdkVersion` 三種寫法（未來出新主版也不用改 plugin，抓不到時錯誤
-訊息會即時查 Adoptium 列出目前可用主版號與 LTS）：
+`jni.jdkVersion` 三種寫法（未來出新主版也不用改 plugin）：
+
+plugin 內建一份版本清單 snapshot（2026-12-27 掃描 Adoptium
+available_releases）：可用主版 8、11、16、17、18、19、20、21、22、23、
+24、25、26、27，其中 LTS 為 8、11、17、21、25（最新 LTS 25）。
+snapshot 是下限不是門檻：填清單外的主版號照常嘗試抓（新版可能已出），
+抓不到才報錯；錯誤訊息先用內建清單列可用版本與 LTS（離線也看得到），
+線上查得到 Adoptium 最新清單時用線上資料覆蓋，並給 rollback 建議——
+退回離所填版本最近的 LTS（例如填 99 建議退 25、填 22 建議退 21）。
+
+LTS 與非 LTS 的語意：主版號寫法抓的是該主版最新（或最終）stable GA。
+LTS 版（8、11、17、21、25）會持續有安全更新，最新 GA 會往前走；
+非 LTS 快速迭代版與已停止維護的版本，抓它最後一個 stable 版就好
+（例如 16→16.0.2+7、20→20.0.2+9、24→24.0.2+12），停在最終版
+不再更新。正式使用建議直接用 LTS（目前最新 25），出問題 rollback
+退相鄰 LTS。plugin 預設 `jdkVersion` 為 `"17"`（LTS），要跟最新
+LTS 改成 `"25"` 即可。
 
 | 寫法 | 範例 | 行為 | 適用 |
 | --- | --- | --- | --- |
@@ -353,7 +368,7 @@ Android 範例：
 
 ## 發布（維護者）
 
-1. 推上 GitHub 後打 tag，例如 `git tag 0.0.P && git push origin 0.0.P`。
+1. 推上 GitHub 後打 tag，例如 `git tag 0.0.Q && git push origin 0.0.Q`。
 2. JitPack 依 `jitpack.yml` 用 JDK 17 跑
    `./gradlew -p jni-gradle-plugin publishToMavenLocal`，
    之後消費者即可用上面的座標引用該 tag。

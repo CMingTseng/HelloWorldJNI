@@ -487,32 +487,57 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
     }
 
     /**
-     * Guidance for a non-existent JDK version. The available
-     * version list is queried live from Adoptium
-     * (info/available_releases) so future feature versions work
-     * without a plugin update; nothing is hard-coded. Falls back
-     * to a generic message when the query fails.
+     * Guidance for a non-existent JDK version. Starts from the
+     * built-in snapshot in [ToolchainSupport] (scanned
+     * 2026-12-27) so the list shows even offline, then overrides
+     * it with the live Adoptium list (info/available_releases)
+     * when reachable, so future feature versions appear without
+     * a plugin update. Includes an LTS rollback suggestion: the
+     * nearest LTS at or below the requested main version, else
+     * the most recent LTS.
      */
     private fun unknownJdkVersion(version: String, target: String): GradleException {
-        var available = ""
+        var releases = ToolchainSupport.JDK_AVAILABLE_MAIN_VERSIONS
+        var lts = ToolchainSupport.JDK_LTS_MAIN_VERSIONS
+        var source = "built-in snapshot " +
+            ToolchainSupport.JDK_SNAPSHOT_DATE
         val fetched = httpGet("https://api.adoptium.net/v3/info/available_releases")
         if (fetched != null && fetched.first in 200..299) {
-            val releases = jsonIntArray(fetched.second, "available_releases")
-            val lts = jsonIntArray(fetched.second, "available_lts_releases")
-            if (releases.isNotEmpty()) {
-                available = " Currently available main versions: " +
-                    releases.joinToString(", ") +
-                    if (lts.isNotEmpty()) {
-                        " (LTS: " + lts.joinToString(", ") + ")."
-                    } else {
-                        "."
-                    }
+            val liveReleases = jsonIntArray(fetched.second, "available_releases")
+            val liveLts = jsonIntArray(fetched.second, "available_lts_releases")
+            if (liveReleases.isNotEmpty()) {
+                releases = liveReleases
+                if (liveLts.isNotEmpty()) {
+                    lts = liveLts
+                }
+                source = "live from Adoptium"
             }
+        }
+        val requestedMain = version.substringBefore('.')
+            .substringBefore('+').toIntOrNull()
+        val rollback = if (requestedMain != null) {
+            lts.filter { it <= requestedMain }.maxOrNull()
+                ?: lts.maxOrNull()
+                ?: ToolchainSupport.JDK_MOST_RECENT_LTS
+        } else {
+            lts.maxOrNull() ?: ToolchainSupport.JDK_MOST_RECENT_LTS
         }
         return GradleException(
             "[downloadTargetOsJdkArchive] JDK version '$version' was not " +
                 "found on Adoptium for target '$target' (no GA Temurin " +
-                "build)." + available +
+                "build). Available main versions (" + source + "): " +
+                releases.joinToString(", ") +
+                " (LTS: " + lts.joinToString(", ") + ")." +
+                " Rollback suggestion: use the nearest LTS, " +
+                "-Pjni.jdkVersion=" + rollback +
+                " (or set jdkVersion.set(\"" + rollback + "\"))." +
+                " A main version resolves to that version's latest " +
+                "(or final) stable GA: LTS versions keep receiving " +
+                "security updates, non-LTS versions stop at their " +
+                "final stable and are no longer updated, so prefer " +
+                "an LTS (currently " +
+                ToolchainSupport.JDK_MOST_RECENT_LTS +
+                ") for production use." +
                 " jni.jdkVersion accepts a main version such as \"17\" " +
                 "(latest GA of that version), a full version such as " +
                 "\"17.0.11\", or an exact version with build such as " +
