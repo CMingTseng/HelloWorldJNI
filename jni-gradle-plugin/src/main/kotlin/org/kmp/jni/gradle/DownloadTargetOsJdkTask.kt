@@ -23,6 +23,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.time.Duration
 import java.util.Locale
 import javax.inject.Inject
@@ -78,9 +79,10 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
     @TaskAction
     fun downloadAndExtract() {
         val version = jdkVersion.get()
-        val urls = jdkUrls.get().ifEmpty { ToolchainSupport.defaultJdkUrls(version) }
+        val customUrls = jdkUrls.get()
+        val urls = customUrls.ifEmpty { ToolchainSupport.defaultJdkUrls(version) }
         for (target in targetOsList()) {
-            downloadAndExtractOne(target, version, urls)
+            downloadAndExtractOne(target, version, urls, customUrls.isEmpty())
         }
     }
 
@@ -115,8 +117,23 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
         target: String,
         version: String,
         urls: Map<String, String>,
+        useAdoptiumAssets: Boolean,
     ) {
-        val url = urls[target]
+        var url = urls[target]
+        var expectedChecksum: String? = null
+        if (useAdoptiumAssets && !url.isNullOrBlank()) {
+            // Default route: ask the Adoptium assets API for the
+            // direct archive link + sha256 checksum so the download
+            // can be verified. Custom jni.jdkUrls skip this entirely
+            // (direct download, no checksum).
+            val resolved = resolveAdoptiumAsset(version, target)
+            if (resolved != null) {
+                url = resolved.first
+                expectedChecksum = resolved.second
+            }
+            // resolved == null: assets lookup failed non-fatally and
+            // already warned; fall back to the binary/latest URL.
+        }
 
         val baseDir = jdkDir.get().asFile
         val includeDir = File(baseDir, "define/$target/include")
@@ -147,13 +164,15 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
             logger.lifecycle(
                 "[downloadTargetOsJdkArchive] Reusing downloaded JDK archive: ${archiveFile.absolutePath}"
             )
+            verifyChecksum(archiveFile, expectedChecksum, version, target)
         } else {
             logger.lifecycle("[downloadTargetOsJdkArchive] Downloading JDK $version for $target from $url")
-            download(url, archiveFile, version, target)
+            download(url, archiveFile, version, target, useAdoptiumAssets)
             logger.lifecycle(
                 "[downloadTargetOsJdkArchive] Downloaded to ${archiveFile.absolutePath} " +
                     "(${archiveFile.length()} bytes)"
             )
+            verifyChecksum(archiveFile, expectedChecksum, version, target)
         }
 
         // Re-extract from scratch so a changed URL/version cannot leave
@@ -214,7 +233,13 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
      * Without a Content-Length no percentage is printed, only the
      * final size.
      */
-    private fun download(url: String, destination: File, version: String, target: String) {
+    private fun download(
+        url: String,
+        destination: File,
+        version: String,
+        target: String,
+        guidanceOn404: Boolean,
+    ) {
         val client = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.ALWAYS)
             .connectTimeout(Duration.ofMinutes(2))
@@ -228,9 +253,13 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
         try {
             val response = client.send(request, HttpResponse.BodyHandlers.ofInputStream())
             if (response.statusCode() !in 200..299) {
+                val status = response.statusCode()
                 response.body().close()
+                if (status == 404 && guidanceOn404) {
+                    throw unknownJdkVersion(version, target)
+                }
                 throw GradleException(
-                    "[downloadTargetOsJdkArchive] Download failed with HTTP ${response.statusCode()} for $url"
+                    "[downloadTargetOsJdkArchive] Download failed with HTTP $status for $url"
                 )
             }
             val totalBytes = response.headers()
@@ -282,6 +311,273 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
                 e,
             )
         }
+    }
+
+    /**
+     * Resolves the default Adoptium route for [version] / [target]
+     * to (package link, sha256 checksum). Accepted version forms:
+     * main version "17" (latest GA, via assets/latest), exact
+     * "17.0.11+9" (pinned, via assets/version with binary/version
+     * fallback), and full "17.0.11" (build number resolved through
+     * assets/feature_releases; never guessed).
+     *
+     * A version that does not exist fails with dynamic guidance
+     * (see [unknownJdkVersion]). Other lookup failures only warn
+     * and return null, so the caller falls back to the
+     * binary/latest or binary/version endpoint without checksum
+     * verification instead of failing the whole download.
+     */
+    private fun resolveAdoptiumAsset(
+        version: String,
+        target: String,
+    ): Pair<String, String?>? {
+        val trimmed = version.trim()
+        return when {
+            ToolchainSupport.isMainJdkVersion(trimmed) ->
+                resolveFromAssets(
+                    ToolchainSupport.adoptiumAssetsUrl(trimmed, target),
+                    version, target, failOn404 = true,
+                )
+            trimmed.contains('+') ->
+                resolveFromAssets(
+                    "https://api.adoptium.net/v3/assets/version/jdk-" +
+                        trimmed.replace("+", "%2B") +
+                        "?architecture=" + adoptiumArch(target) +
+                        "&image_type=jdk&jvm_impl=hotspot" +
+                        "&os=" + adoptiumOs(target) + "&vendor=eclipse",
+                    version, target, failOn404 = false,
+                )
+            else -> resolveFullVersionWithoutBuild(trimmed, target)
+        }
+    }
+
+    private fun adoptiumOs(target: String): String = when (target) {
+        "windows" -> "windows"
+        "macos" -> "mac"
+        else -> "linux"
+    }
+
+    private fun adoptiumArch(target: String): String =
+        if (target == "macos") "aarch64" else "x64"
+
+    /**
+     * Fetches an Adoptium assets JSON document and extracts the
+     * first package link/checksum. With [failOn404], a 404 or empty
+     * result means the version does not exist and fails with
+     * guidance; otherwise it warns and returns null (fallback).
+     */
+    private fun resolveFromAssets(
+        assetsUrl: String,
+        version: String,
+        target: String,
+        failOn404: Boolean,
+    ): Pair<String, String?>? {
+        val fetched = httpGet(assetsUrl)
+        if (fetched == null) {
+            logger.warn(
+                "[downloadTargetOsJdkArchive] Could not query the Adoptium " +
+                    "assets API for JDK $version ($target); falling back " +
+                    "to the binary endpoint without checksum verification."
+            )
+            return null
+        }
+        val (status, body) = fetched
+        if (status == 404 || body.isBlank() || body.trim() == "[]") {
+            if (failOn404) throw unknownJdkVersion(version, target)
+            logger.warn(
+                "[downloadTargetOsJdkArchive] Adoptium assets API has no " +
+                    "entry for JDK $version ($target); falling back to " +
+                    "the binary endpoint without checksum verification."
+            )
+            return null
+        }
+        if (status !in 200..299) {
+            logger.warn(
+                "[downloadTargetOsJdkArchive] Adoptium assets API returned " +
+                    "HTTP $status for JDK $version ($target); falling back " +
+                    "to the binary endpoint without checksum verification."
+            )
+            return null
+        }
+        // Minimal extraction, no JSON dependency: the package object
+        // ("binary": { "package": { ... } }) holds "link"/"checksum".
+        val packageIndex = body.indexOf("\"package\"")
+        val link = jsonStringField(body, "link", packageIndex)
+        val checksum = jsonStringField(body, "checksum", packageIndex)
+        if (link.isNullOrBlank()) {
+            logger.warn(
+                "[downloadTargetOsJdkArchive] Could not parse the Adoptium " +
+                    "assets API response for JDK $version ($target); " +
+                    "falling back to the binary endpoint without " +
+                    "checksum verification."
+            )
+            return null
+        }
+        if (checksum.isNullOrBlank()) {
+            logger.warn(
+                "[downloadTargetOsJdkArchive] Adoptium assets API gave no " +
+                    "checksum for JDK $version ($target); downloading " +
+                    "without checksum verification."
+            )
+        }
+        return link to checksum
+    }
+
+    /**
+     * Resolves "17.0.11" (no build number) by looking the exact
+     * build up in assets/feature_releases, then resolving that
+     * exact version. If the build cannot be determined, fails with
+     * guidance instead of guessing a build number.
+     */
+    private fun resolveFullVersionWithoutBuild(
+        version: String,
+        target: String,
+    ): Pair<String, String?>? {
+        val url = ToolchainSupport.adoptiumFeatureReleasesUrl(version, target)
+        val fetched = httpGet(url)
+        if (fetched != null && fetched.first in 200..299) {
+            val buildPattern = Regex(
+                "\"" + Regex.escape(version) + "\\+(\\d+)\""
+            )
+            val match = buildPattern.find(fetched.second)
+            if (match != null) {
+                val exact = version + "+" + match.groupValues[1]
+                logger.lifecycle(
+                    "[downloadTargetOsJdkArchive] Resolved JDK $version " +
+                        "to exact build $exact via Adoptium " +
+                        "feature_releases."
+                )
+                val resolved = resolveAdoptiumAsset(exact, target)
+                if (resolved != null) return resolved
+                // Assets lookup for the exact build failed; hand the
+                // caller the pinned binary/version URL directly.
+                val fallback = ToolchainSupport.defaultJdkUrls(exact)[target]
+                if (fallback != null) return fallback to null
+            }
+        }
+        throw GradleException(
+            "[downloadTargetOsJdkArchive] Could not resolve JDK version " +
+                "'$version' to an exact Adoptium build (no build number " +
+                "given and feature_releases lookup found none). Use a " +
+                "main version such as \"17\" for the latest GA, or an " +
+                "exact version with build such as \"17.0.11+9\" to pin " +
+                "a release; set it in jni { jdkVersion } or pass " +
+                "-Pjni.jdkVersion=17."
+        )
+    }
+
+    /** GET [url]; (status, body), or null on network failure. */
+    private fun httpGet(url: String): Pair<Int, String>? {
+        return try {
+            val client = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.ALWAYS)
+                .connectTimeout(Duration.ofMinutes(2))
+                .build()
+            val request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofMinutes(2))
+                .header("User-Agent", "org.kmp.jni-gradle-plugin")
+                .header("Accept", "application/json")
+                .GET()
+                .build()
+            val response = client.send(request, HttpResponse.BodyHandlers.ofString())
+            response.statusCode() to response.body()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Guidance for a non-existent JDK version. The available
+     * version list is queried live from Adoptium
+     * (info/available_releases) so future feature versions work
+     * without a plugin update; nothing is hard-coded. Falls back
+     * to a generic message when the query fails.
+     */
+    private fun unknownJdkVersion(version: String, target: String): GradleException {
+        var available = ""
+        val fetched = httpGet("https://api.adoptium.net/v3/info/available_releases")
+        if (fetched != null && fetched.first in 200..299) {
+            val releases = jsonIntArray(fetched.second, "available_releases")
+            val lts = jsonIntArray(fetched.second, "available_lts_releases")
+            if (releases.isNotEmpty()) {
+                available = " Currently available main versions: " +
+                    releases.joinToString(", ") +
+                    if (lts.isNotEmpty()) {
+                        " (LTS: " + lts.joinToString(", ") + ")."
+                    } else {
+                        "."
+                    }
+            }
+        }
+        return GradleException(
+            "[downloadTargetOsJdkArchive] JDK version '$version' was not " +
+                "found on Adoptium for target '$target' (no GA Temurin " +
+                "build)." + available +
+                " jni.jdkVersion accepts a main version such as \"17\" " +
+                "(latest GA of that version), a full version such as " +
+                "\"17.0.11\", or an exact version with build such as " +
+                "\"17.0.11+9\" (pinned). Fix jni.jdkVersion in the " +
+                "jni { } block or pass -Pjni.jdkVersion=17, or override " +
+                "jni.jdkUrls with a direct archive URL."
+        )
+    }
+
+    /** Ints of the first `"field": [ ... ]` array in [body]. */
+    private fun jsonIntArray(body: String, field: String): List<Int> {
+        val match = Regex(
+            "\"" + Regex.escape(field) + "\"\\s*:\\s*\\[([^\\]]*)\\]"
+        ).find(body) ?: return emptyList()
+        return match.groupValues[1]
+            .split(',')
+            .mapNotNull { it.trim().toIntOrNull() }
+    }
+
+    /** Value of the first `"field": "..."` at or after [fromIndex]. */
+    private fun jsonStringField(body: String, field: String, fromIndex: Int): String? {
+        val start = if (fromIndex >= 0) fromIndex else 0
+        val match = Regex(
+            "\"" + Regex.escape(field) + "\"\\s*:\\s*\"([^\"]*)\""
+        ).find(body, start) ?: return null
+        return match.groupValues[1]
+    }
+
+    /**
+     * Verifies [archiveFile] against the Adoptium sha256
+     * [expectedChecksum]; a mismatch deletes the file and fails, so
+     * a corrupt or tampered archive is never extracted and the next
+     * run re-downloads. No-op when no checksum is available (custom
+     * jni.jdkUrls or assets-API fallback).
+     */
+    private fun verifyChecksum(
+        archiveFile: File,
+        expectedChecksum: String?,
+        version: String,
+        target: String,
+    ) {
+        if (expectedChecksum.isNullOrBlank()) return
+        val digest = MessageDigest.getInstance("SHA-256")
+        archiveFile.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        if (!actual.equals(expectedChecksum.trim(), ignoreCase = true)) {
+            archiveFile.delete()
+            throw GradleException(
+                "[downloadTargetOsJdkArchive] SHA-256 checksum mismatch for " +
+                    "JDK $version ($target) archive ${archiveFile.name}: " +
+                    "expected $expectedChecksum but got $actual. The file " +
+                    "was deleted; re-run to download it again."
+            )
+        }
+        logger.lifecycle(
+            "[downloadTargetOsJdkArchive] SHA-256 checksum verified for " +
+                "JDK $version ($target)."
+        )
     }
 
     private fun formatMb(bytes: Long): String =

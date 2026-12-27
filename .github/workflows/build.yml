@@ -324,3 +324,174 @@ jobs:
           name: gradle-logs-linux-jdk-${{ matrix.jdkVersion }}
           path: "*.log"
           if-no-files-found: ignore
+
+  # JDK 21 headers on Windows/macOS runners: the linux-jdk-versions
+  # matrix only proves the tar.gz route; these prove the Windows zip
+  # route and the macOS tar.gz route with a non-default jdkVersion,
+  # including the Adoptium assets-API checksum verification.
+  # In-repo plugin via includeBuild, like the cross jobs.
+  windows-jdk21:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Install Ninja
+        run: choco install ninja -y
+      - name: Use in-repo plugin
+        run: python .github/scripts/use-local-jni-plugin.py
+      - name: Build native lib with JDK 21 headers
+        shell: pwsh
+        run: >-
+          .github\scripts\run-gradle.ps1 gradle-jdk21.log
+          :app:buildNativeLib "-Pjni.jdkVersion=21"
+      - name: Verify .dll, JDK 21 jni.h and checksum log
+        shell: pwsh
+        run: |
+          $dll = "app/native/HelloWorld.dll"
+          $jniH = "app/build/JDK21/define/windows/include/jni.h"
+          Get-Item $dll, $jniH | Format-List FullName, Length
+          if (-not (Select-String -Path $jniH -Pattern "JNIEXPORT" -Quiet)) {
+            throw "jni.h does not look like a JNI header"
+          }
+          if (-not (Select-String -Path gradle-jdk21.log -Pattern "SHA-256 checksum verified" -Quiet)) {
+            throw "Checksum verification line missing from log"
+          }
+          Write-Host "Windows JDK 21 headers + checksum OK"
+      - name: Upload Gradle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-logs-windows-jdk21
+          path: "*.log"
+          if-no-files-found: ignore
+
+  macos-jdk21:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Use in-repo plugin
+        run: python3 .github/scripts/use-local-jni-plugin.py
+      - name: Build native lib with JDK 21 headers
+        run: >-
+          bash .github/scripts/run-gradle.sh gradle-jdk21.log
+          :app:buildNativeLib "-Pjni.jdkVersion=21"
+      - name: Verify .dylib, JDK 21 jni.h and checksum log
+        run: |
+          DYLIB=app/native/libHelloWorld.dylib
+          JNI_H=app/build/JDK21/define/macos/include/jni.h
+          ls -l "$DYLIB" "$JNI_H"
+          file "$DYLIB" | grep -q "Mach-O"
+          grep -q "JNIEXPORT" "$JNI_H"
+          grep -q "SHA-256 checksum verified" gradle-jdk21.log
+          echo "macOS JDK 21 headers + checksum OK."
+      - name: Upload Gradle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-logs-macos-jdk21
+          path: "*.log"
+          if-no-files-found: ignore
+
+  # Sequential checks on one Linux runner (shared workspace on
+  # purpose): switching jdkVersion 17 -> 21 must keep both header
+  # trees and still produce the .so (no stale-cache cross-talk);
+  # --configuration-cache must store then reuse; and the plugin
+  # must work on Gradle 9.x, not only the wrapper's 8.13.
+  # In-repo plugin via includeBuild, like the cross jobs.
+  linux-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Use in-repo plugin
+        run: python3 .github/scripts/use-local-jni-plugin.py
+      - name: Build with JDK 17 headers, then JDK 21 headers
+        run: |
+          bash .github/scripts/run-gradle.sh gradle-jdk17.log \
+            :app:buildNativeLib "-Pjni.jdkVersion=17"
+          bash .github/scripts/run-gradle.sh gradle-jdk21.log \
+            :app:buildNativeLib "-Pjni.jdkVersion=21"
+      - name: Verify both header trees and .so survive the switch
+        run: |
+          ls -l app/native/libHelloWorld.so
+          file app/native/libHelloWorld.so | grep -q "ELF"
+          for v in 17 21; do
+            JNI_H="app/build/JDK$v/define/linux/include/jni.h"
+            ls -l "$JNI_H"
+            grep -q "JNIEXPORT" "$JNI_H"
+          done
+          grep -q "SHA-256 checksum verified" gradle-jdk17.log
+          grep -q "SHA-256 checksum verified" gradle-jdk21.log
+          echo "JDK 17 -> 21 switch OK; both header trees present."
+      - name: Build with exact pinned JDK 17.0.11+9 headers
+        run: |
+          bash .github/scripts/run-gradle.sh gradle-jdk-exact.log \
+            :app:buildNativeLib "-Pjni.jdkVersion=17.0.11+9"
+          JNI_H="app/build/JDK17.0.11+9/define/linux/include/jni.h"
+          ls -l app/native/libHelloWorld.so "$JNI_H"
+          file app/native/libHelloWorld.so | grep -q "ELF"
+          grep -q "JNIEXPORT" "$JNI_H"
+          echo "Exact pinned JDK 17.0.11+9 headers OK."
+      - name: Unknown JDK version fails with available-version guidance
+        run: |
+          set +e
+          bash .github/scripts/run-gradle.sh gradle-jdk-bad.log \
+            :app:buildNativeLib "-Pjni.jdkVersion=99"
+          status=$?
+          set -e
+          echo "Gradle exit code for jdkVersion=99: $status"
+          if [ "$status" -eq 0 ]; then
+            echo "::error::jdkVersion=99 unexpectedly succeeded"
+            exit 1
+          fi
+          grep -q "was not found on Adoptium" gradle-jdk-bad.log
+          grep -q "Currently available main versions" gradle-jdk-bad.log
+          grep -q "LTS" gradle-jdk-bad.log
+          echo "Unknown-version guidance OK."
+      - name: Configuration cache store, then reuse
+        run: |
+          bash .github/scripts/run-gradle.sh gradle-cc1.log \
+            :app:buildNativeLib --configuration-cache
+          bash .github/scripts/run-gradle.sh gradle-cc2.log \
+            :app:buildNativeLib --configuration-cache
+          grep -q "Reusing configuration cache" gradle-cc2.log
+          echo "Configuration cache reuse OK."
+      - name: Set up Gradle 9.4.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.4.1"
+      - name: Build native lib with Gradle 9.4.1
+        run: |
+          gradle --version
+          gradle :app:buildNativeLib --console=plain --stacktrace \
+            2>&1 | tee gradle9.log
+          ls -l app/native/libHelloWorld.so
+          file app/native/libHelloWorld.so | grep -q "ELF"
+          echo "Gradle 9.4.1 build OK."
+      - name: Upload Gradle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-logs-linux-checks
+          path: "*.log"
+          if-no-files-found: ignore

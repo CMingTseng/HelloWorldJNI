@@ -41,8 +41,8 @@ app 裡的 plugin version，即可不發布直接驗證。
 
 ## 在自己的專案使用（JitPack）
 
-先打一個 tag（例如 `0.0.O`）推上 GitHub，JitPack 會自動建置並分發。
-目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`、`0.0.M`、`0.0.N`、`0.0.O`……（不用數字版號）；
+先打一個 tag（例如 `0.0.P`）推上 GitHub，JitPack 會自動建置並分發。
+目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`、`0.0.M`、`0.0.N`、`0.0.O`、`0.0.P`……（不用數字版號）；
 tag 名稱即 JitPack 版號。全部驗通後再改正式版號。
 使用端在 `settings.gradle.kts` 加入 JitPack repo，並把 plugin id 對應到
 JitPack 座標：
@@ -69,7 +69,7 @@ pluginManagement {
 // build.gradle.kts
 plugins {
     application
-    id("org.kmp.jni") version "0.0.O"
+    id("org.kmp.jni") version "0.0.P"
 }
 
 jni {
@@ -82,10 +82,13 @@ jni {
     // targetArch.set("aarch64")    // macos 可選 x86_64 / aarch64 (arm64)，其餘 x86_64
     // targets.set(listOf("windows", "linux", "macos:aarch64"))  // 多平台同時產出，見下方
     // appleSdkPath.set(file("/path/to/MacOSX.sdk"))  // 可選，見下方 macOS cross 說明
-    jdkVersion.set("17")  // 目標 JDK header 版本，改數字即可：17 / 21 / 25 / 27 皆可
+    jdkVersion.set("17")  // 目標 JDK header 版本："17" 主版抓最新 GA、
+                          // "17.0.11" 完整版、"17.0.11+9" 精確釘版皆可
                           // 走 Adoptium API 抓該版最新 GA Temurin，只抽 jni.h / jni_md.h
                           // 也可用 -Pjni.jdkVersion=21（jni{} 明寫優先）
-    // jdkUrls 可覆寫各 OS 的 JDK 下載 URL（預設依 jdkVersion 走 Adoptium latest GA）
+    // jdkUrls 可覆寫各 OS 的 JDK 下載 URL（預設依 jdkVersion 走 Adoptium latest GA，
+    // 並以 assets API 提供的 SHA-256 checksum 驗證下載檔案；自訂 jdkUrls 時
+    // 直接下載、不做 checksum 驗證）
     // jdkUrls.put("linux", "https://...")
     forceZig.set(true)              // 有 Zig 時優先用 Zig，而非 MinGW/GNU/musl
 }
@@ -98,7 +101,7 @@ jni {
 buildscript {
     repositories { maven { url = uri("https://jitpack.io") } }
     dependencies {
-        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.O")
+        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.P")
     }
 }
 apply(plugin = "org.kmp.jni")
@@ -243,7 +246,7 @@ plugin 偵測到
 // android-app/build.gradle.kts
 plugins {
     // org.kmp.jni 必須在 Android plugin 之前
-    id("org.kmp.jni") version "0.0.O"
+    id("org.kmp.jni") version "0.0.P"
     alias(libs.plugins.android.application)
 }
 
@@ -282,6 +285,27 @@ plugin 會先下載目標 JDK header、建置 native lib，再執行：
 ```bash
 # 換目標 JDK header 版本（17 / 21 / 25 / 27 皆可）
 ./gradlew :app:run -Pjni.jdkVersion=21
+
+`jni.jdkVersion` 三種寫法（未來出新主版也不用改 plugin，抓不到時錯誤
+訊息會即時查 Adoptium 列出目前可用主版號與 LTS）：
+
+| 寫法 | 範例 | 行為 | 適用 |
+| --- | --- | --- | --- |
+| 主版號 | `"17"` | 抓該主版最新 GA，patch 版會隨 Adoptium 更新浮動 | 一般開發、想跟最新修正 |
+| 完整版 | `"17.0.11"` | 查 feature_releases 解析出 build 號後釘該版 | 想釘 patch 版但不想記 build 號 |
+| 含 build | `"17.0.11+9"` | 精確釘版，完全可重現 | CI 釘版、重現問題；代價是安全修正要自己升版 |
+
+取捨：CI 用主版號可自動吃到 header 修正、但某天上游出新 patch 會讓
+建置輸入悄悄改變；釘完整版可重現、但要定期自己升。header 本身
+（`jni.h`）跨 patch 版幾乎不變，兩種都合理，團隊一致即可。
+
+JDK header 下載走預設 Adoptium 路徑時，plugin 會先查 Adoptium assets API
+取得該版最新 GA 的直接下載連結與 SHA-256 checksum，下載後（或重用既有
+archive 時）驗證 checksum，不符會刪檔並報錯，重跑即重新下載；assets API
+查不到或解析失敗時會印警告並退回 binary/latest 端點下載（不驗 checksum），
+不會讓下載整個失敗。`jdkVersion` 填了不存在的版本（例如 `99`）會直接
+報錯並提示可用版本（17 / 21 / 25 為 LTS）與改法。自訂 `jdkUrls` 時
+維持直接下載、不驗 checksum。
 
 # 多平台同時產出（無 appleSdkPath 時 macOS 跳過並印警告，其餘照產）
 ./gradlew :app:buildNativeLib -Pjni.targets=windows,linux,macos:aarch64
@@ -329,7 +353,7 @@ Android 範例：
 
 ## 發布（維護者）
 
-1. 推上 GitHub 後打 tag，例如 `git tag 0.0.O && git push origin 0.0.O`。
+1. 推上 GitHub 後打 tag，例如 `git tag 0.0.P && git push origin 0.0.P`。
 2. JitPack 依 `jitpack.yml` 用 JDK 17 跑
    `./gradlew -p jni-gradle-plugin publishToMavenLocal`，
    之後消費者即可用上面的座標引用該 tag。

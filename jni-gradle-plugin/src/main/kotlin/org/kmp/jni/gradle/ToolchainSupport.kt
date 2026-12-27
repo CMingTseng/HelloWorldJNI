@@ -144,13 +144,65 @@ internal object ToolchainSupport {
      * build is required.
      */
     fun defaultJdkUrls(jdkVersion: String): Map<String, String> {
-        val base = "https://api.adoptium.net/v3/binary/latest/$jdkVersion/ga"
         val tail = "jdk/hotspot/normal/eclipse"
+        // Main version ("17"): latest GA of that feature version.
+        // Exact version ("17.0.11+9"): pinned release via
+        // binary/version. A full version without build ("17.0.11")
+        // is resolved to a build by the download task first; this
+        // URL is only its fallback.
+        val base = if (isMainJdkVersion(jdkVersion)) {
+            "https://api.adoptium.net/v3/binary/latest/$jdkVersion/ga"
+        } else {
+            "https://api.adoptium.net/v3/binary/version/" +
+                "jdk-" + jdkVersion.replace("+", "%2B")
+        }
         return mapOf(
             "windows" to "$base/windows/x64/$tail",
             "linux" to "$base/linux/x64/$tail",
             "macos" to "$base/mac/aarch64/$tail",
         )
+    }
+
+    /** True for a bare feature version such as "17" or "21". */
+    fun isMainJdkVersion(jdkVersion: String): Boolean =
+        jdkVersion.trim().matches(Regex("\\d+"))
+
+    /** Feature (major) version of any accepted form: "17.0.11+9" -> "17". */
+    fun jdkMajorVersion(jdkVersion: String): String =
+        jdkVersion.trim().substringBefore('.').substringBefore('+')
+
+    /**
+     * Adoptium assets API URL for [targetOs]: returns JSON whose
+     * `binaries[].package` carries the direct archive `link` and its
+     * sha256 `checksum`, which the binary/latest endpoint above does
+     * not provide. Same OS/arch spelling as [defaultJdkUrls].
+     */
+    fun adoptiumAssetsUrl(jdkVersion: String, targetOs: String): String {
+        val (apiOs, apiArch) = when (targetOs) {
+            "windows" -> "windows" to "x64"
+            "macos" -> "mac" to "aarch64"
+            else -> "linux" to "x64"
+        }
+        return "https://api.adoptium.net/v3/assets/latest/$jdkVersion/hotspot" +
+            "?architecture=$apiArch&image_type=jdk&jvm_impl=hotspot" +
+            "&os=$apiOs&vendor=eclipse"
+    }
+
+    /**
+     * Adoptium feature-releases API URL listing GA releases of the
+     * feature version, used to resolve a full version without build
+     * number ("17.0.11") to its exact build ("17.0.11+9").
+     */
+    fun adoptiumFeatureReleasesUrl(jdkVersion: String, targetOs: String): String {
+        val (apiOs, apiArch) = when (targetOs) {
+            "windows" -> "windows" to "x64"
+            "macos" -> "mac" to "aarch64"
+            else -> "linux" to "x64"
+        }
+        return "https://api.adoptium.net/v3/assets/feature_releases/" +
+            "${jdkMajorVersion(jdkVersion)}/ga" +
+            "?architecture=$apiArch&image_type=jdk&jvm_impl=hotspot" +
+            "&os=$apiOs&vendor=eclipse&page_size=50"
     }
 
     /** `jni_md.h` subdirectory name inside a JDK `include/` folder for [targetOs]. */
