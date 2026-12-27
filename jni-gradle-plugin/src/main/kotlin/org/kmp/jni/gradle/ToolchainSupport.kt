@@ -133,19 +133,23 @@ internal object ToolchainSupport {
     }
 
     /**
-     * Default Temurin download URLs per target OS, generated from the JDK
-     * version. Mirrors the original hard-coded 17.0.11+9 URLs; other
-     * versions use the same Adoptium release layout, so override
-     * `jni.jdkUrls` when a specific build is required.
+     * Default Temurin download URLs per target OS, generated from the
+     * JDK feature version (e.g. "17", "21", "25", "27"). Uses the
+     * Adoptium API "latest GA" endpoint, which 307-redirects to the
+     * newest GA build of that feature version, so no patch/build
+     * number is hard-coded and changing `jni.jdkVersion` is enough.
+     * Only `jni.h` / `jni_md.h` are extracted, so the archive arch
+     * does not matter (macOS stays aarch64); note the API spells the
+     * OS "mac", not "macos". Override `jni.jdkUrls` when a specific
+     * build is required.
      */
     fun defaultJdkUrls(jdkVersion: String): Map<String, String> {
-        val base = "https://github.com/adoptium/temurin$jdkVersion-binaries/releases/download"
-        val release = "jdk-$jdkVersion.0.11%2B9"
-        val fileVersion = "$jdkVersion.0.11_9"
+        val base = "https://api.adoptium.net/v3/binary/latest/$jdkVersion/ga"
+        val tail = "jdk/hotspot/normal/eclipse"
         return mapOf(
-            "windows" to "$base/$release/OpenJDK${jdkVersion}U-jdk_x64_windows_hotspot_$fileVersion.zip",
-            "linux" to "$base/$release/OpenJDK${jdkVersion}U-jdk_x64_linux_hotspot_$fileVersion.tar.gz",
-            "macos" to "$base/$release/OpenJDK${jdkVersion}U-jdk_aarch64_mac_hotspot_$fileVersion.tar.gz",
+            "windows" to "$base/windows/x64/$tail",
+            "linux" to "$base/linux/x64/$tail",
+            "macos" to "$base/mac/aarch64/$tail",
         )
     }
 

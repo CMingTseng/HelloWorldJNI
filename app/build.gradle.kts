@@ -18,7 +18,9 @@ jni {
     outputFolder.set(layout.projectDirectory.dir("native"))
     // targetOs defaults to the host OS. Set it to cross-compile, e.g.:
     // targetOs.set("linux")   // "windows" | "linux" | "macos"
-    jdkVersion.set("17")
+    // jdkVersion defaults to "17" (Adoptium latest GA headers);
+    // set e.g. "21" / "25" / "27" here, or pass -Pjni.jdkVersion=21.
+    // jdkVersion.set("17")
     // jdkUrls can override the generated Temurin download URLs per OS.
     forceZig.set(true)
 }

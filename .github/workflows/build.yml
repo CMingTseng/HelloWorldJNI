@@ -281,3 +281,46 @@ jobs:
           name: gradle-logs-linux-multi-target
           path: "*.log"
           if-no-files-found: ignore
+
+  # JDK header version switching: jdkVersion 21/25/27 must resolve
+  # through the Adoptium API latest-GA endpoint (no hard-coded patch
+  # version) and still produce a native library. Uses the in-repo
+  # plugin via includeBuild, like the cross jobs above; the version
+  # is passed with -Pjni.jdkVersion (the example leaves jdkVersion
+  # unset, default 17).
+  linux-jdk-versions:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        jdkVersion: ["21", "25", "27"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Use in-repo plugin
+        run: python3 .github/scripts/use-local-jni-plugin.py
+      - name: Build native lib with JDK ${{ matrix.jdkVersion }} headers
+        run: >-
+          bash .github/scripts/run-gradle.sh gradle-jdk-${{ matrix.jdkVersion }}.log
+          :app:buildNativeLib
+          "-Pjni.jdkVersion=${{ matrix.jdkVersion }}"
+      - name: Verify .so and downloaded jni.h
+        run: |
+          SO=app/native/libHelloWorld.so
+          JNI_H=app/build/JDK${{ matrix.jdkVersion }}/define/linux/include/jni.h
+          ls -l "$SO" "$JNI_H"
+          file "$SO" | grep -q "ELF"
+          grep -q "JNIEXPORT" "$JNI_H"
+          echo "JDK ${{ matrix.jdkVersion }} headers OK."
+      - name: Upload Gradle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-logs-linux-jdk-${{ matrix.jdkVersion }}
+          path: "*.log"
+          if-no-files-found: ignore

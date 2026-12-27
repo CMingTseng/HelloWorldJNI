@@ -41,8 +41,8 @@ app 裡的 plugin version，即可不發布直接驗證。
 
 ## 在自己的專案使用（JitPack）
 
-先打一個 tag（例如 `0.0.M`）推上 GitHub，JitPack 會自動建置並分發。
-目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`、`0.0.M`……（不用數字版號）；
+先打一個 tag（例如 `0.0.N`）推上 GitHub，JitPack 會自動建置並分發。
+目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`、`0.0.M`、`0.0.N`……（不用數字版號）；
 tag 名稱即 JitPack 版號。全部驗通後再改正式版號。
 使用端在 `settings.gradle.kts` 加入 JitPack repo，並把 plugin id 對應到
 JitPack 座標：
@@ -69,7 +69,7 @@ pluginManagement {
 // build.gradle.kts
 plugins {
     application
-    id("org.kmp.jni") version "0.0.M"
+    id("org.kmp.jni") version "0.0.N"
 }
 
 jni {
@@ -82,8 +82,10 @@ jni {
     // targetArch.set("aarch64")    // macos 可選 x86_64 / aarch64 (arm64)，其餘 x86_64
     // targets.set(listOf("windows", "linux", "macos:aarch64"))  // 多平台同時產出，見下方
     // appleSdkPath.set(file("/path/to/MacOSX.sdk"))  // 可選，見下方 macOS cross 說明
-    jdkVersion.set("17")
-    // jdkUrls 可覆寫各 OS 的 JDK 下載 URL（預設依 jdkVersion 產生 Temurin URL）
+    jdkVersion.set("17")  // 目標 JDK header 版本，改數字即可：17 / 21 / 25 / 27 皆可
+                          // 走 Adoptium API 抓該版最新 GA Temurin，只抽 jni.h / jni_md.h
+                          // 也可用 -Pjni.jdkVersion=21（jni{} 明寫優先）
+    // jdkUrls 可覆寫各 OS 的 JDK 下載 URL（預設依 jdkVersion 走 Adoptium latest GA）
     // jdkUrls.put("linux", "https://...")
     forceZig.set(true)              // 有 Zig 時優先用 Zig，而非 MinGW/GNU/musl
 }
@@ -96,7 +98,7 @@ jni {
 buildscript {
     repositories { maven { url = uri("https://jitpack.io") } }
     dependencies {
-        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.M")
+        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.N")
     }
 }
 apply(plugin = "org.kmp.jni")
@@ -241,7 +243,7 @@ plugin 偵測到
 // android-app/build.gradle.kts
 plugins {
     // org.kmp.jni 必須在 Android plugin 之前
-    id("org.kmp.jni") version "0.0.M"
+    id("org.kmp.jni") version "0.0.N"
     alias(libs.plugins.android.application)
 }
 
@@ -278,7 +280,7 @@ CMakeLists 在 Android 下走 `ANDROID` 分支：`jni.h` 來自 NDK sysroot，
 
 ## 發布（維護者）
 
-1. 推上 GitHub 後打 tag，例如 `git tag 0.0.M && git push origin 0.0.M`。
+1. 推上 GitHub 後打 tag，例如 `git tag 0.0.N && git push origin 0.0.N`。
 2. JitPack 依 `jitpack.yml` 用 JDK 17 跑
    `./gradlew -p jni-gradle-plugin publishToMavenLocal`，
    之後消費者即可用上面的座標引用該 tag。

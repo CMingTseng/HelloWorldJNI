@@ -101,8 +101,11 @@ abstract class JniExtension {
     abstract val appleSdkPath: DirectoryProperty
 
     /**
-     * JDK version whose headers (`jni.h` / `jni_md.h`) are downloaded for
-     * the target OS. Default: `17`.
+     * JDK feature version whose headers (`jni.h` / `jni_md.h`) are
+     * downloaded for the target OS, e.g. `17`, `21`, `25`, `27`.
+     * The newest GA Temurin build of that version is fetched via the
+     * Adoptium API, so changing the number is enough. Default: `17`.
+     * Can also be set via `-Pjni.jdkVersion=21`.
      */
     abstract val jdkVersion: Property<String>
 

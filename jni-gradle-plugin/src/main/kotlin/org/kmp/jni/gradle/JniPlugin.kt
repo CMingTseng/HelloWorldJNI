@@ -78,7 +78,12 @@ class JniPlugin : Plugin<Project> {
                 sdkDir.set(File(sdkPath))
                 extension.appleSdkPath.convention(sdkDir)
             }
-        extension.jdkVersion.convention("17")
+        // -Pjni.jdkVersion=21 etc. picks the target JDK header
+        // version (Adoptium latest GA of that feature version);
+        // an explicit jni { } value wins.
+        extension.jdkVersion.convention(
+            project.findProperty("jni.jdkVersion")?.toString() ?: "17"
+        )
         extension.jdkUrls.convention(emptyMap())
         extension.forceZig.convention(true)
         extension.androidCmakeVersion.convention("3.22.1")

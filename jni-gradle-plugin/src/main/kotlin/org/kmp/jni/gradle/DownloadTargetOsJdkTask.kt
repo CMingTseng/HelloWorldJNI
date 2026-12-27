@@ -129,10 +129,15 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
             return
         }
 
+        // The Adoptium API latest endpoint has no file extension in
+        // the URL (it 307-redirects to the real archive), so fall
+        // back to the target OS convention: Windows JDKs ship as
+        // .zip, Linux/macOS as .tar.gz.
         val archiveExtension = when {
             url.endsWith(".zip") -> "zip"
             url.endsWith(".tar.gz") || url.endsWith(".tgz") -> "tar.gz"
-            else -> "archive"
+            target == "windows" -> "zip"
+            else -> "tar.gz"
         }
         val downloadDir = File(baseDir, "download").apply { mkdirs() }
         val archiveFile = File(downloadDir, "$target.$archiveExtension")
