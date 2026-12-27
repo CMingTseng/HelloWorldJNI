@@ -41,8 +41,8 @@ app 裡的 plugin version，即可不發布直接驗證。
 
 ## 在自己的專案使用（JitPack）
 
-先打一個 tag（例如 `0.0.N`）推上 GitHub，JitPack 會自動建置並分發。
-目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`、`0.0.M`、`0.0.N`……（不用數字版號）；
+先打一個 tag（例如 `0.0.O`）推上 GitHub，JitPack 會自動建置並分發。
+目前還在測試階段，版號用字母遞增：`0.0.A`、`0.0.B`、`0.0.C`、`0.0.D`、`0.0.E`、`0.0.F`、`0.0.G`、`0.0.H`、`0.0.I`、`0.0.J`、`0.0.K`、`0.0.L`、`0.0.M`、`0.0.N`、`0.0.O`……（不用數字版號）；
 tag 名稱即 JitPack 版號。全部驗通後再改正式版號。
 使用端在 `settings.gradle.kts` 加入 JitPack repo，並把 plugin id 對應到
 JitPack 座標：
@@ -69,7 +69,7 @@ pluginManagement {
 // build.gradle.kts
 plugins {
     application
-    id("org.kmp.jni") version "0.0.N"
+    id("org.kmp.jni") version "0.0.O"
 }
 
 jni {
@@ -98,7 +98,7 @@ jni {
 buildscript {
     repositories { maven { url = uri("https://jitpack.io") } }
     dependencies {
-        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.N")
+        classpath("com.github.CMingTseng.HelloWorldJNI:jni-gradle-plugin:0.0.O")
     }
 }
 apply(plugin = "org.kmp.jni")
@@ -243,7 +243,7 @@ plugin 偵測到
 // android-app/build.gradle.kts
 plugins {
     // org.kmp.jni 必須在 Android plugin 之前
-    id("org.kmp.jni") version "0.0.N"
+    id("org.kmp.jni") version "0.0.O"
     alias(libs.plugins.android.application)
 }
 
@@ -268,19 +268,68 @@ CMakeLists 在 Android 下走 `ANDROID` 分支：`jni.h` 來自 NDK sysroot，
 並 link `log` / `android`。Java 端 `System.loadLibrary("HelloWorld")`
 與 native 方法簽名和 desktop 相同，同一份 `HelloWorld.cpp` 直接可用。
 
-## 跑範例
+## 執行範例／實際輸出
+
+最少設定（`jni { }` 全部用預設值也可以）下直接跑範例，
+plugin 會先下載目標 JDK header、建置 native lib，再執行：
 
 ```bash
 ./gradlew :app:run
-# Hello from C++ World!
+```
 
+常用覆寫（不改 build script；`jni { }` 明寫的值優先）：
+
+```bash
+# 換目標 JDK header 版本（17 / 21 / 25 / 27 皆可）
+./gradlew :app:run -Pjni.jdkVersion=21
+
+# 多平台同時產出（無 appleSdkPath 時 macOS 跳過並印警告，其餘照產）
+./gradlew :app:buildNativeLib -Pjni.targets=windows,linux,macos:aarch64
+```
+
+第一次在 Linux 上跑 `./gradlew :app:run` 的輸出大致如下
+（路徑、檔案大小、CMake/工具路徑與百分比數字為示意，實際依環境而定；
+下載進度每跨 10% 印一行，第二次起會重用已下載的 archive）：
+
+```text
+> Task :app:downloadTargetOsJdkArchive
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux from https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jdk/hotspot/normal/eclipse
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux: 10% (9.6 MB / 95.5 MB)
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux: 20% (19.1 MB / 95.5 MB)
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux: 30% (28.7 MB / 95.5 MB)
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux: 40% (38.2 MB / 95.5 MB)
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux: 50% (47.8 MB / 95.5 MB)
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux: 60% (57.3 MB / 95.5 MB)
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux: 70% (66.9 MB / 95.5 MB)
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux: 80% (76.4 MB / 95.5 MB)
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux: 90% (86.0 MB / 95.5 MB)
+[downloadTargetOsJdkArchive] Downloading JDK 17 for linux: 100% (95.5 MB / 95.5 MB)
+[downloadTargetOsJdkArchive] Downloaded to /path/to/HelloWorldJNI/app/build/JDK17/download/linux.tar.gz (100123456 bytes)
+[downloadTargetOsJdkArchive] Extracting 'include' folder to /path/to/HelloWorldJNI/app/build/JDK17/define/linux/include
+[downloadTargetOsJdkArchive] Verified jni.h at /path/to/HelloWorldJNI/app/build/JDK17/define/linux/include/jni.h
+
+> Task :app:buildNativeLib
+[buildNativeLib] Host=linux target=linux arch=x86_64 cmake=/usr/bin/cmake
+[buildNativeLib] Tools: zig=not found (works=false), ninja=not found (works=false), forceZig=true
+[buildNativeLib] Default system compiler (gcc/clang) (generator: Unix Makefiles)
+[buildNativeLib] Configure: /usr/bin/cmake -S /path/to/HelloWorldJNI/app/src/main/jni -B /path/to/HelloWorldJNI/app/build/.cxx/linux-x86_64 -DCMAKE_BUILD_TYPE=Release -DGRADLE_MANAGED_JNI_INCLUDE_DIR=/path/to/HelloWorldJNI/app/build/JDK17/define/linux/include -DGRADLE_MANAGED_JNI_MD_INCLUDE_DIR=/path/to/HelloWorldJNI/app/build/JDK17/define/linux/include/linux -G Unix Makefiles
+[buildNativeLib] Building in /path/to/HelloWorldJNI/app/build/.cxx/linux-x86_64
+[buildNativeLib] Copied libHelloWorld.so -> /path/to/HelloWorldJNI/app/native/libHelloWorld.so
+
+> Task :app:run
+Hello from C++ World!
+```
+
+Android 範例：
+
+```bash
 ./gradlew :android-app:assembleDebug
 # APK 內含 lib/arm64-v8a、lib/armeabi-v7a、lib/x86_64 的 libHelloWorld.so
 ```
 
 ## 發布（維護者）
 
-1. 推上 GitHub 後打 tag，例如 `git tag 0.0.N && git push origin 0.0.N`。
+1. 推上 GitHub 後打 tag，例如 `git tag 0.0.O && git push origin 0.0.O`。
 2. JitPack 依 `jitpack.yml` 用 JDK 17 跑
    `./gradlew -p jni-gradle-plugin publishToMavenLocal`，
    之後消費者即可用上面的座標引用該 tag。

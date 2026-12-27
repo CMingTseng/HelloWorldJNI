@@ -24,6 +24,7 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Duration
+import java.util.Locale
 import javax.inject.Inject
 
 /**
@@ -148,7 +149,7 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
             )
         } else {
             logger.lifecycle("[downloadTargetOsJdkArchive] Downloading JDK $version for $target from $url")
-            download(url, archiveFile)
+            download(url, archiveFile, version, target)
             logger.lifecycle(
                 "[downloadTargetOsJdkArchive] Downloaded to ${archiveFile.absolutePath} " +
                     "(${archiveFile.length()} bytes)"
@@ -206,7 +207,14 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
         logger.lifecycle("[downloadTargetOsJdkArchive] Verified jni.h at ${jniHeader.absolutePath}")
     }
 
-    private fun download(url: String, destination: File) {
+    /**
+     * Streams the archive to a `.part` file, logging progress every
+     * 10% when the server reports a Content-Length (the Adoptium API
+     * 307-redirects to the real archive, whose response carries one).
+     * Without a Content-Length no percentage is printed, only the
+     * final size.
+     */
+    private fun download(url: String, destination: File, version: String, target: String) {
         val client = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.ALWAYS)
             .connectTimeout(Duration.ofMinutes(2))
@@ -218,10 +226,45 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
             .build()
         val tempFile = File(destination.parentFile, destination.name + ".part")
         try {
-            val response = client.send(request, HttpResponse.BodyHandlers.ofFile(tempFile.toPath()))
+            val response = client.send(request, HttpResponse.BodyHandlers.ofInputStream())
             if (response.statusCode() !in 200..299) {
+                response.body().close()
                 throw GradleException(
                     "[downloadTargetOsJdkArchive] Download failed with HTTP ${response.statusCode()} for $url"
+                )
+            }
+            val totalBytes = response.headers()
+                .firstValueAsLong("Content-Length").orElse(-1L)
+            var downloadedBytes = 0L
+            var nextPercentToReport = 10
+            response.body().use { input ->
+                tempFile.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        downloadedBytes += read
+                        if (totalBytes > 0) {
+                            val percent = (downloadedBytes * 100 / totalBytes).toInt()
+                            while (nextPercentToReport <= 100 &&
+                                percent >= nextPercentToReport
+                            ) {
+                                logger.lifecycle(
+                                    "[downloadTargetOsJdkArchive] Downloading JDK $version " +
+                                        "for $target: $nextPercentToReport% " +
+                                        "(${formatMb(downloadedBytes)} / ${formatMb(totalBytes)})"
+                                )
+                                nextPercentToReport += 10
+                            }
+                        }
+                    }
+                }
+            }
+            if (totalBytes <= 0) {
+                logger.lifecycle(
+                    "[downloadTargetOsJdkArchive] Downloaded JDK $version for $target: " +
+                        formatMb(downloadedBytes) + " (Content-Length unknown)"
                 )
             }
             Files.move(
@@ -240,4 +283,7 @@ abstract class DownloadTargetOsJdkTask @Inject constructor(
             )
         }
     }
+
+    private fun formatMb(bytes: Long): String =
+        String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
 }
